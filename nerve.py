@@ -1,0 +1,490 @@
+"""Axon count and g-ratio for every image in images/. See README.md.
+
+bash run.sh                 measure everything (finished segmentations are reused)
+bash run.sh --pixel 0.2167  only if an image does not store its pixel size
+bash run.sh --test          self-check
+bash run.sh --example       full run on a drawn nerve with known answers
+"""
+import argparse, csv, glob, hashlib, json, os, re, shutil, subprocess, sys, zipfile
+from collections import Counter
+import numpy as np, tifffile
+from roifile import ImagejRoi
+from scipy import ndimage as ndi
+from scipy.spatial import cKDTree
+from skimage import draw, filters, io, measure, morphology, segmentation
+
+VERSION = '1.5'  # raise it whenever a measurement rule changes; do not mix versions in one study
+HERE = os.path.dirname(os.path.abspath(__file__))
+# AxonDeepSeg models, release r20240416: name, folder, sha256. The first one is measured, the second only points out doubtful axons.
+MODELS = (('generalist', 'model_seg_generalist_light', 'bb5ca46db6727b90a31054b747be04aac6c69cae1efd0a308ff45c093d211ebb'),
+          ('dedicated-BF', 'model_seg_generalist_BF_light', 'c1e705581c2dc0c21000d8fb0eda9733da9dcbd1ac90dae0a6c64e1e9d4f5d94'))
+MIN_DIAM = 0.7  # um, smallest axon counted; use the same value for every image in a study
+COLOURS = {'normal': (70, 220, 70), 'check': (255, 150, 0), 'cut by edge': (60, 150, 230), 'blurry': (190, 90, 255)}
+
+
+# ---------------------------------------------------------------- reading
+def load(path):
+    """8-bit gray image and pixel size in um (None if the file does not say)."""
+    px = None
+    if path.lower().endswith(('.tif', '.tiff')):
+        with tifffile.TiffFile(path) as t:
+            a = np.squeeze(t.asarray())
+            m = re.search(r'PhysicalSizeX="([\d.eE+-]+)"', t.ome_metadata or '')
+            u = re.search(r'PhysicalSizeXUnit="([^"]+)"', t.ome_metadata or '')
+            tag = t.pages[0].tags.get('XResolution')
+            if m and (not u or u[1] in ('µm', 'μm', 'um')):
+                px = float(m[1])
+            elif (t.imagej_metadata or {}).get('unit') in ('micron', 'um', 'µm', '\\u00B5m') and tag:
+                px = tag.value[1] / tag.value[0]
+    else:
+        a = np.squeeze(io.imread(path))
+    if a.ndim == 3 and a.shape[-1] in (3, 4):
+        a = a[..., :3].mean(-1)
+    if a.ndim != 2:
+        raise ValueError(f'expected one 2D image, got shape {a.shape}')
+    return to8(a), px
+
+
+def to8(a):
+    """Full range to 8 bit. If a few specks squeeze the tissue into under 40% of the grey range, stretch the tissue instead."""
+    f = a.astype(float); lo, hi = np.percentile(f, (1, 99)); full = 255 if a.dtype == np.uint8 else max(np.ptp(f), 1)
+    if 0 < hi - lo < .4 * full:
+        lo, hi = lo - .1 * (hi - lo), hi + .1 * (hi - lo)  # margin, so that axons do not turn blank white
+        return (np.clip((f - lo) / (hi - lo), 0, 1) * 255).astype(np.uint8)
+    return a if a.dtype == np.uint8 else ((f - f.min()) / full * 255).astype(np.uint8)
+
+
+def fill(roi, shape):
+    c = roi.coordinates()
+    if isinstance(c, list): c = max(c, key=len)
+    return draw.polygon2mask(shape, np.asarray(c, float)[:, ::-1] - .5)
+
+
+def read_rois(path, shape):
+    lab, n = np.zeros(shape, int), 0
+    rois = ImagejRoi.fromfile(path)
+    for r in rois if isinstance(rois, list) else [rois]:
+        c = r.coordinates()
+        if c is None or len(c) < 3: continue  # points and lines are not outlines
+        m = fill(r, shape) & (lab == 0)
+        if m.any(): n += 1; lab[m] = n
+    return lab
+
+
+def write_rois(path, lab, ids):
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+        for i, sl in enumerate(ndi.find_objects(lab), 1):
+            if sl is None or i not in ids: continue
+            c = max(measure.find_contours(np.pad(lab[sl] == i, 1).astype(float), .5), key=len)[:-1, ::-1]
+            c = c - .5 + [sl[1].start, sl[0].start]
+            z.writestr(f'{i:04d}.roi', ImagejRoi.frompoints(c, name=f'{i:04d}').tobytes())
+
+
+# ---------------------------------------------------------------- segmentation
+def ringed(img, m, usual):
+    """Large axon whose thin myelin AxonDeepSeg missed: dark nearly all the way round, and not blank white inside."""
+    core = np.median(img[m])
+    if core > 1.27 * usual: return False
+    dist, (iy, ix) = ndi.distance_transform_edt(~m, return_indices=True); z = (dist > 0) & (dist <= 5)
+    low = np.full(m.shape, 999.); np.minimum.at(low, (iy[z], ix[z]), img[z])
+    return (low[low < 999] < core - .32 * usual).mean() >= .75
+
+
+def clean(img, axon, myelin, px):
+    """AxonDeepSeg axon mask -> one label per axon that has a myelin ring; second mask = what was thrown out."""
+    lab = measure.label(axon, connectivity=1)
+    out, bad, n = np.zeros(lab.shape, int), np.zeros(lab.shape, bool), 0
+    smooth = filters.gaussian(img.astype(float), .5, preserve_range=True); usual = np.median(img[axon]) if axon.any() else 0
+    for p in measure.regionprops(lab):
+        b = tuple(slice(max(q.start - 6, 0), q.stop + 6) for q in p.slice)
+        m = lab[b] == p.label
+        ring = ndi.binary_dilation(m, iterations=3) & ~m
+        d = p.equivalent_diameter_area * px
+        if d < MIN_DIAM or (myelin[b][ring].mean() < .7 and not (d >= 2 and ringed(smooth[b], m, usual))):
+            bad[b] |= m
+        else:
+            n += 1; out[b][m] = n
+    return out, bad
+
+
+def whole(img, lab):
+    """AxonDeepSeg sometimes fills only part of an axon: follow the bright inside up to the myelin ring. Kept as it was if
+    that leaks out, which shows as a much bigger or raggeder shape, touching the frame, or reaching another axon."""
+    out = lab.copy(); k = 40
+    for i, sl in enumerate(ndi.find_objects(lab), 1):
+        if sl is None: continue
+        b = tuple(slice(max(q.start - k, 0), q.stop + k) for q in sl)
+        m, r = lab[b] == i, img[b]; ring = ndi.binary_dilation(m, iterations=5) & (lab[b] == 0)
+        if not ring.any(): continue
+        level = (np.percentile(r[m], 75) + np.percentile(r[ring], 20)) / 2
+        g = measure.label(ndi.binary_opening(r > level, structure=morphology.disk(2)) | m, connectivity=1)
+        g = ndi.binary_fill_holes(g == g[m][0])
+        if not 1.15 < g.sum() / m.sum() < 4 or ((out[b] > 0) & g & ~m).any() or g[[0, -1]].any() or g[:, [0, -1]].any(): continue
+        a, c = (measure.regionprops(v.astype(np.uint8))[0].solidity for v in (m, g))
+        if c > max(a - .05, .8): out[b][g] = i
+    return out
+
+
+def edges(img, lab, keep_axons=False):
+    """Axon edge = halfway from bright core to dark ring. Outer edge = first real dark-to-light step met when
+    tracing outward from the axon, so grey cytoplasm, white space or a touching neighbour outside do not move it.
+    shortcut: distances are in pixels for 60x (about 0.2 um/px), rescale them for other objectives"""
+    img = img.astype(float); reach = 32  # px, thickest myelin followed (6.9 um)
+    s, fine = (filters.gaussian(img, k, preserve_range=True) for k in (1, .5))
+    if not keep_axons: lab = whole(fine, lab)
+    n = lab.max(); inner = np.zeros_like(lab); dark, core = np.zeros(n + 1), np.zeros(n + 1)
+    for i, sl in enumerate(ndi.find_objects(lab), 1):
+        if sl is None: continue
+        b = tuple(slice(max(q.start - 8, 0), q.stop + 8) for q in sl)
+        m, r = lab[b] == i, fine[b]
+        ring = ndi.binary_dilation(m, iterations=5) & (lab[b] == 0)
+        dark[i] = np.percentile(r[ring], 20) if ring.any() else r[m].min()
+        t = m
+        if not keep_axons:
+            near = ndi.binary_dilation(m) & ((lab[b] == 0) | m)
+            t = ndi.binary_fill_holes(near & (r > (np.percentile(r[m], 75) + dark[i]) / 2))
+            tl = measure.label(t, connectivity=1)
+            if tl.max(): t = tl == np.argmax(np.bincount(tl.ravel())[1:]) + 1
+            if t.sum() < .5 * m.sum(): t = m
+        inner[b][t] = i; core[i] = np.percentile(r[t], 75)
+    k = core > 0; usual = np.median(dark[k]) + .3 * np.median(core[k] - dark[k]) if k.any() else 0
+    # share the space between touching fibres along the bright seam
+    own = segmentation.expand_labels(inner, 2)
+    hidden = np.where(own > 0, np.minimum(img, dark[own]), img)  # or tiny axons read as seams
+    seam = np.clip(filters.sato(hidden, sigmas=[1, 1.5], black_ridges=False) / 6, 0, 1)
+    dist = ndi.distance_transform_edt(inner == 0)
+    terr = segmentation.watershed(dist + 12 * seam, inner, mask=dist < reach)
+    unclear = set(); outer = np.zeros_like(inner); other = np.zeros_like(inner); steps = np.arange(0, reach, .25)
+    for i, sl in enumerate(ndi.find_objects(terr), 1):
+        if sl is None or not (inner[sl] == i).any(): continue
+        b = tuple(slice(max(q.start - 1, 0), q.stop + 1) for q in sl); corner = [b[0].start, b[1].start]
+        T, ax = terr[b] == i, inner[b] == i
+        c = max(measure.find_contours(np.pad(ax, 1).astype(float), .5), key=len)[:-1] - 1 + corner
+        c = ndi.gaussian_filter1d(c, 1.5, axis=0, mode='wrap')
+        d = np.gradient(np.pad(c, ((1, 1), (0, 0)), mode='wrap'), axis=0)[1:-1]
+        d /= np.linalg.norm(d, axis=1)[:, None] + 1e-9
+        out = np.c_[d[:, 1], -d[:, 0]]
+        if np.sum(c[:, 0] * np.roll(c[:, 1], -1) - c[:, 1] * np.roll(c[:, 0], -1)) < 0: out = -out
+        yy, xx = c[:, :1] + out[:, :1] * steps, c[:, 1:] + out[:, 1:] * steps
+        p = ndi.gaussian_filter1d(ndi.map_coordinates(fine, [yy, xx], order=1, mode='nearest'), 1.5, axis=0, mode='wrap')
+        iy, ix = (np.clip(v.round().astype(int), 0, k - 1) for v, k in zip((yy, xx), img.shape))
+        left = (terr[iy, ix] != i) & (steps > 1.5)
+        limit = np.where(left.any(1), left.argmax(1), len(steps) - 1)
+        C = core[i] - dark[i]; g = np.gradient(p, .25, axis=1); mid = g[:, 1:-1]
+        start = (p < dark[i] + .5 * C).argmax(1)
+        step = (mid >= g[:, :-2]) & (mid > g[:, 2:]) & (mid > .04 * C)
+        step &= ndi.maximum_filter1d(p, 13, axis=1, origin=-6)[:, 1:-1] > dark[i] + .17 * C  # light within 3 px, not myelin texture
+        D = steps[limit].copy()
+        for k in range(len(c)):
+            j = np.where(step[k])[0] + 1; j = j[(j > start[k]) & (j <= limit[k] + 4)]
+            if len(j): D[k] = min(D[k] + .5, steps[j[0]])
+        D = ndi.median_filter(D, 9, mode='wrap')
+        o = ax.copy(); q = np.argwhere(T & ~ax)
+        if len(q):
+            far, k = cKDTree(c).query(q + corner); o[tuple(q[far <= D[k]].T)] = True
+        o = ndi.binary_opening(o, structure=morphology.disk(1)) | ax
+        ol = measure.label(o, connectivity=1); o = ndi.binary_fill_holes(ol == ol[ax][0]) & T
+        dim = (fine[b] < min(dark[i] + .19 * C, usual)) & (fine[b] > dark[i] - .15 * C)  # as dark as myelin: not cytoplasm, not a black fold
+        o, vague, alt = complete(o, T, dim, fine[b] < dark[i] + .5 * C); outer[b][o] = i; other[b][alt] = i
+        if vague: unclear.add(i)
+    return inner, outer, unclear, other
+
+
+def complete(o, T, dim, half):
+    """Fibres are not round: take in the dark myelin of this fibre that the line left out, in corners, tails and folds.
+    A piece belongs to the fibre if it is joined to it by dark myelin about as wide as itself. Behind a pale streak it
+    belongs only if the fibre does not turn into a figure of eight, because that would be a neighbour.
+    Also returns True if a fair amount of joined dark material had to be refused (the edge is then unclear), and the other
+    outline a person could prefer: without the pieces taken in, or with the piece refused."""
+    k = 5; o, T, dim, half = (np.pad(v, k) for v in (o, T, dim, half)); first, refused, full = o, 0, None
+    solid = lambda m: measure.regionprops(m.astype(np.uint8))[0].solidity
+    for _ in range(4):
+        lab = measure.label(ndi.binary_opening(T & dim & ~o, structure=morphology.disk(1)), connectivity=1); grew = False
+        edge, near = ndi.binary_dilation(o), ndi.binary_dilation(o, structure=morphology.disk(3)); wide = ndi.distance_transform_edt(lab > 0)
+        for q in np.argsort(-np.bincount(lab.ravel())[1:]) + 1:
+            piece = lab == q
+            if (piece & edge).sum() >= 1.2 * wide[piece].max():
+                u = ndi.binary_fill_holes(o | piece) & T
+                u &= ndi.binary_dilation(o | ndi.binary_opening(u, structure=morphology.disk(2)), structure=morphology.disk(3))  # sharp corners yes, long thin arms no
+                if solid(u) < min(.8, solid(o)): full = u if piece.sum() > refused else full; refused = max(refused, piece.sum()); continue  # wraps around something else
+                if (u & ~o).sum() < 3: continue
+            elif (piece & near).any() and wide[piece].max() > 2:
+                u = ndi.binary_fill_holes(ndi.binary_closing(o | piece, structure=morphology.disk(3)) & T)
+                if solid(u) <= solid(o) - .02: continue
+            else: continue
+            o = u; grew = True
+        if not grew: break
+    o = o | ndi.binary_dilation(o & ~first) & T & half  # pieces end where myelin is still fully dark, the edge is halfway
+    o = ndi.binary_opening(o, structure=morphology.disk(1)) | first
+    vague = refused > .1 * o.sum() or o.sum() > 1.6 * first.sum() or (o.sum() > 1.05 * first.sum() and solid(o) < .85)
+    other = first if o.sum() > 1.08 * first.sum() else full if refused > .1 * o.sum() else np.zeros_like(o)
+    return o[k:-k, k:-k], vague, other[k:-k, k:-k]
+
+
+def faint(img, inner, outer):
+    """Axons with under 30% of the usual core-to-ring contrast: grey gaps, dirt, blur under a fold."""
+    c = {}
+    for i, sl in enumerate(ndi.find_objects(inner), 1):
+        if sl is None: continue
+        b = tuple(slice(max(q.start - 4, 0), q.stop + 4) for q in sl)
+        m = inner[b] == i; ring = (outer[b] == i) & ~m & ndi.binary_dilation(m, iterations=4)
+        c[i] = np.percentile(img[b][m], 75) - np.percentile(img[b][ring], 25) if ring.any() else 0
+    return [i for i, v in c.items() if v < .3 * np.median(list(c.values()))]
+
+
+def find_bundle(inner):
+    """Where axons are dense. Patches holding under 10% of the axons (across a fold, in the sheath) are left out."""
+    d = ndi.gaussian_filter((inner > 0).astype(float), 12, mode='nearest')
+    lab = measure.label(d > .25 * np.median(d[inner > 0]))
+    at = np.array([lab[int(p.centroid[0]), int(p.centroid[1])] for p in measure.regionprops(inner)])
+    return ndi.binary_fill_holes(np.isin(lab, [i for i in np.unique(at) if i and (at == i).mean() >= .1]))
+
+
+def sharpness(img, inner, outer):
+    """Focus around each axon: share of the core-to-myelin contrast crossed in one pixel, median of the 15 nearest."""
+    s = filters.gaussian(img.astype(float), .5, preserve_range=True); slope = np.hypot(*np.gradient(s))
+    ids, v, at = [], [], []
+    for i, sl in enumerate(ndi.find_objects(inner), 1):
+        if sl is None: continue
+        b = tuple(slice(max(q.start - 6, 0), q.stop + 6) for q in sl)
+        m = inner[b] == i; ring = (outer[b] == i) & ~m
+        if not ring.any(): continue
+        contrast = np.percentile(img[b][m], 75) - np.percentile(img[b][ring], 20)
+        ids.append(i); v.append(np.median(slope[b][m & ~ndi.binary_erosion(m)]) / max(contrast, 1))
+        at.append([(q.start + q.stop) / 2 for q in sl])
+    near = cKDTree(at).query(at, k=min(15, len(at)))[1].reshape(len(at), -1)
+    return dict(zip(ids, np.median(np.array(v)[near], axis=1)))
+
+
+def measure_fibres(img, inner, outer, region, px, focus={}, unclear=()):
+    frame = np.pad(np.zeros(np.array(img.shape) - 2, bool), 1, constant_values=True)
+    fa = np.bincount(outer.ravel(), minlength=inner.max() + 1)
+    beyond = np.bincount(outer[~region], minlength=inner.max() + 1) > .25 * fa  # outline runs into a fold or the sheath
+    cut = set(np.unique(outer[frame])) | set(np.unique(inner[frame])) | set(np.where(beyond)[0])
+    props = measure.regionprops(inner, intensity_image=img)
+    bright = np.median([p.intensity_mean for p in props]) if props else 0
+    rows = []
+    for p in props:
+        d, D = p.equivalent_diameter_area * px, 2 * np.sqrt(fa[p.label] / np.pi) * px
+        why = [w for w, hit in (('odd shape', p.solidity < .8), ('grey core', p.intensity_mean < .75 * bright),
+                                ('odd g-ratio', not .25 < d / D < .92), ('unclear edge', p.label in unclear)) if hit]
+        # shortcut: .24 separates 6 sharp images from 1 blurry one so far, revisit with more images
+        status = 'cut by edge' if p.label in cut else 'blurry' if focus.get(p.label, 1) < .24 else 'check' if why else 'normal'
+        rows.append(dict(id=p.label, x=round(p.centroid[1]), y=round(p.centroid[0]), status=status, why='; '.join(why),
+                         axon_diameter_um=round(d, 3), fibre_diameter_um=round(D, 3),
+                         myelin_thickness_um=round((D - d) / 2, 3), g_ratio=round(d / D, 3)))
+    return rows
+
+
+def agreement(auto, truth):
+    """How many of your corrected axons the automatic run had, and how many of its axons you removed."""
+    both = (auto > 0) & (truth > 0)
+    pair, n = np.unique(np.stack([auto[both], truth[both]]), axis=1, return_counts=True)
+    A, T = np.bincount(auto.ravel()), np.bincount(truth.ravel())
+    hit = n / (A[pair[0]] + T[pair[1]] - n) > .5
+    nt, na = len(np.unique(truth)) - 1, len(np.unique(auto)) - 1
+    return len(set(pair[1][hit])), nt, na - len(set(pair[0][hit]))
+
+
+# ---------------------------------------------------------------- one image
+def model(name, folder, sha):
+    """Path of an AxonDeepSeg model. Downloads it if it is missing and stops if it is not the one this version was tested with."""
+    import AxonDeepSeg
+    from pathlib import Path
+    d = Path(AxonDeepSeg.__file__).parent / 'models' / folder; f = d / 'fold_all' / 'checkpoint_final.pth'
+    if not f.exists():
+        import tempfile
+        from AxonDeepSeg.download_model import download_model
+        back = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:  # it unpacks into the current folder
+            os.chdir(tmp)
+            try: download_model(name, variant='light')
+            finally: os.chdir(back)
+    with open(f, 'rb') as h: got = hashlib.file_digest(h, 'sha256').hexdigest()
+    if got != sha: sys.exit('An AxonDeepSeg model is not the one this version was tested with, so results could differ. Run bash setup.sh again.')
+    return str(d)
+
+
+def doubtful(img, inner, region, axon, myelin, px):
+    """Axons that only one of the two models has: labels of ours the second lacks, and outlines of its own that we lack."""
+    second, _ = clean(img, axon, myelin, px)
+    ours = [int(p.label) for p in measure.regionprops(inner) if (second[tuple(p.coords.T)] > 0).mean() < .2]; theirs = []
+    for p in measure.regionprops(second):
+        if (inner[tuple(p.coords.T)] > 0).mean() >= .2 or not region[int(p.centroid[0]), int(p.centroid[1])]: continue
+        c = max(measure.find_contours(np.pad(p.image, 1).astype(float), .5), key=len)[:-1, ::-1] - .5 + [p.bbox[1], p.bbox[0]]
+        theirs.append(dict(x=round(p.centroid[1] + .5, 1), y=round(p.centroid[0] + .5, 1), inner=c.round(2).tolist()))
+    return dict(ours=ours, theirs=theirs)
+
+
+def process(name, folder, px):
+    f = lambda s: os.path.join(folder, s)
+    img = io.imread(f(name + '.png'))
+    axon, myelin = (io.imread(f(f'{name}_seg-{k}.png')) > 0 for k in ('axon', 'myelin'))
+    drawn = os.path.exists(f('region.roi'))  # optional: overrides the automatic bundle
+    mine, table, fixed = f(name + '_axons.zip'), f(name + '_fibres.csv'), f('axons_fixed.zip')
+    # saved over our file by mistake in Fiji: keep it as the correction instead of overwriting it
+    if os.path.exists(mine) and os.path.exists(table) and os.path.getmtime(mine) > os.path.getmtime(table) + 2:
+        if os.path.exists(fixed): raise ValueError(f'both axons_fixed.zip and {name}_axons.zip were edited; keep one as axons_fixed.zip')
+        os.rename(mine, fixed)
+    found, bad = clean(img, axon, myelin, px)
+    if not found.any(): raise ValueError('no axons found')
+    inner, outer, unclear, other = edges(img, found)
+    weak = np.isin(inner, faint(img, inner, outer)); bad |= weak; bad &= ~(inner > 0) | weak; inner[weak] = 0
+    region = fill(ImagejRoi.fromfile(f('region.roi')), img.shape) if drawn else find_bundle(inner)
+
+    def inside(lab):
+        for p in measure.regionprops(lab):
+            if not region[int(p.centroid[0]), int(p.centroid[1])]: lab[lab == p.label] = 0
+        return lab
+    inside(inner); outer[~np.isin(outer, np.unique(inner))] = 0
+    note = ''
+    if os.path.exists(fixed):
+        truth = read_rois(fixed, img.shape)
+        if drawn: inside(truth)
+        else: region = find_bundle(truth)
+        got, total, false = agreement(inner, truth)
+        note = f'{got} of {total} found automatically, {false} false'
+        inner, outer, unclear, other = edges(img, truth, keep_axons=True)
+    rows = measure_fibres(img, inner, outer, region, px, sharpness(img, inner, outer) if inner.any() else {}, unclear)
+    if not rows: raise ValueError('no axons found')
+    io.imsave(f(name + '_region.png'), region.astype(np.uint8) * 255, check_contrast=False)
+    ids = {r['id'] for r in rows}
+    write_rois(mine, inner, ids); write_rois(f(name + '_outer.zip'), outer, ids); write_rois(f(name + '_other.zip'), other, ids)
+    second = [f(f'second/{name}_seg-{k}.png') for k in ('axon', 'myelin')]
+    if all(map(os.path.exists, second)):
+        with open(f(name + '_doubtful.json'), 'w') as h: json.dump(doubtful(img, inner, region, *(io.imread(s) > 0 for s in second), px), h)
+
+    S = 3; big = lambda a: np.repeat(np.repeat(a, S, 0), S, 1)
+    rgb = np.stack([big(img)] * 3, -1); col = np.zeros((inner.max() + 1, 3), np.uint8)
+    for r in rows: col[r['id']] = COLOURS[r['status']]
+    rgb[segmentation.find_boundaries(big(outer), mode='inner')] = (255, 220, 0)
+    if not note: rgb[segmentation.find_boundaries(big(bad & region), mode='inner')] = (230, 40, 40)
+    rgb[segmentation.find_boundaries(big(region), mode='inner')] = (255, 0, 255)
+    I = big(inner); e = segmentation.find_boundaries(I, mode='inner'); rgb[e] = col[I[e]]
+    io.imsave(f(name + '_overlay.png'), rgb, check_contrast=False)
+    with open(table, 'w', newline='') as h:  # written last: its date tells an edited ROI file apart
+        w = csv.DictWriter(h, rows[0]); w.writeheader(); w.writerows(rows)
+
+    c = Counter(r['status'] for r in rows); ok = [r for r in rows if r['status'] == 'normal']
+    g, d, my = (np.array([r[k] for r in ok]) for k in ('g_ratio', 'axon_diameter_um', 'myelin_thickness_um'))
+    size = {k: (d >= a) & (d < b) for k, a, b in (('under2', 0, 2), ('2to4', 2, 4), ('over4', 4, 99))}
+    area = region.sum() * px ** 2 / 1e6; white = float((img[inner > 0] >= 254).mean())
+    look = '; '.join(w for w, hit in (('BLURRY, do not use the g-ratio', c['blurry'] > .5 * len(rows)),
+                                      ('OVEREXPOSED, do not use the g-ratio', white > .2),
+                                      ('many odd axons', c['check'] > .25 * len(rows))) if hit)
+    stat = lambda k, v: round(float(k(v)), 3) if len(v) else ''
+    return dict(image=name, axons=len(rows), normal=c['normal'], check=c['check'], cut_by_edge=c['cut by edge'],
+                median_g=stat(np.median, g), mean_g=stat(np.mean, g), sd_g=stat(np.std, g), median_axon_um=stat(np.median, d),
+                **{f'median_g_{k}um': stat(np.median, g[m]) for k, m in size.items()}, **{f'n_{k}um': int(m.sum()) for k, m in size.items()},
+                too_thin_to_measure_well=int((my < .7).sum()),
+                bundle='drawn' if drawn else 'automatic', axons_per_mm2=round(len(rows) / area),
+                blurry=c['blurry'], overexposed_percent=round(100 * white), warning=look,
+                corrected_by_you='yes' if note else 'no', automatic_vs_you=note, pixel_um=round(px, 5), version=VERSION)
+
+
+def test():
+    # same fibres in white space, with a grey collar, in grey tissue and packed: the g-ratio must not depend on that
+    U, H = 4, 200; yy, xx = (np.mgrid[:H * U, :H * U] + .5) / U; Y, X = np.mgrid[:H, :H] + .5
+    for name, tissue, gap in (('white', 245, 14), ('collar', 245, 14), ('grey', 150, 14), ('packed', 100, 1.5)):
+        img = np.full((H * U, H * U), float(tissue)); lab = np.zeros((H, H), int); true = []; x = 30
+        for i, (r, R) in enumerate([(8, 12), (14, 20), (8, 14)], 1):
+            q = np.hypot(yy - 100, xx - x)
+            if name == 'collar': img[q < R + 4] = np.minimum(img[q < R + 4], 140)
+            img[q < R] = 62; img[q < r] = 205
+            lab[np.hypot(Y - 100, X - x) < r + 1] = i; true.append(r / R); x += R + gap + (20 if i == 1 else 14)
+        img = np.clip(ndi.gaussian_filter(img.reshape(H, U, H, U).mean((1, 3)), 1), 0, 255)
+        a, f, *_ = edges(img, lab)
+        got = np.array([r['g_ratio'] for r in measure_fibres(img, a, f, np.ones(img.shape, bool), .2167)])
+        assert len(got) == 3 and abs(got - true).max() < .03, (name, got, true)
+    small = a
+    assert min(sharpness(img, a, f).values()) > .24 > max(sharpness(ndi.gaussian_filter(img, 2), a, f).values()), 'blur check'
+    # thick myelin with a pale streak inside, axon off-centre and pointed, a grey cell and a black fold next to it
+    Y, X = np.mgrid[:120, :120] + .5; q = np.hypot((Y - 60) / 24, (X - 60) / 30)
+    thick = np.full((120, 120), 230.); thick[np.hypot(Y - 60, X - 101) < 11] = 120; thick[:33] = 15
+    ax = (abs(Y - 60) < (X - 40) * .3) & (X < 62)
+    thick[q < 1] = 62; thick[(abs(X - 68) < 1.5) & (abs(Y - 60) < 12)] = 110; thick[ax] = 205
+    a, f, *_ = edges(np.clip(ndi.gaussian_filter(thick, 1), 0, 255), ax.astype(int))
+    assert .93 < (f > 0).sum() / (q < 1).sum() < 1.07, ('thick myelin', (f > 0).sum() / (q < 1).sum())
+    # a triangular fibre: the outer line must reach into the corners and must not take in a neighbour the model missed
+    fibre = draw.polygon2mask((120, 120), [(20, 60), (85, 22), (85, 98)]); other = np.hypot(Y - 98, X - 60) < 10
+    tri = np.full((120, 120), 230.); tri[fibre | other] = 62; q = np.hypot(Y - 64, X - 60); tri[q < 11] = 205
+    _, f, vague, _ = edges(np.clip(ndi.gaussian_filter(tri, 1), 0, 255), (q < 10).astype(int))
+    assert .93 < (f > 0).sum() / fibre.sum() < 1.05 and not vague and not f[98, 60], ('corners', (f > 0).sum() / fibre.sum())
+    # only half of an axon was filled in
+    q = np.hypot(Y - 60, X - 60); half = np.where(q < 20, 62., 230.); half[q < 13] = 205; half = ndi.gaussian_filter(half, 1)
+    a, f, *_ = edges(half, ((q < 12) & (X < 60)).astype(int))
+    assert abs(np.sqrt((a > 0).sum() / (f > 0).sum()) - .65) < .03, 'half-filled axon'
+    # 60 axons, a dark fold, 4 more axons: only the first group is the bundle
+    grid = np.zeros((300, 420), int)
+    for i, (y, x) in enumerate([(y, x) for y in range(20, 300, 50) for x in range(15, 260, 25)] + [(y, 390) for y in range(60, 260, 50)], 1):
+        grid[draw.disk((y, x), 7, shape=grid.shape)] = i
+    b = find_bundle(grid); assert b[150, 140] and not b[160, 390], 'bundle detection'
+    import tempfile
+    with tempfile.TemporaryDirectory() as t:
+        z = os.path.join(t, 'a.zip'); write_rois(z, small, {1, 2, 3})
+        back = read_rois(z, small.shape)
+    assert agreement(small, back) == (3, 3, 0) and abs((back > 0).sum() / (small > 0).sum() - 1) < .02
+    flat = np.random.default_rng(0).normal(135, 15, (200, 200)).clip(90, 180); flat[0, :2] = 0, 255; full = np.linspace(0, 255, 40000).reshape(200, 200)
+    assert np.ptp(np.percentile(to8(flat.astype(np.uint8)), (1, 99))) > 200 and np.array_equal(to8(full.astype(np.uint8)), full.astype(np.uint8))
+    print('self-check ok: g-ratios within 0.03 of the known values in 4 kinds of tissue, ROI files read back correctly')
+
+
+def compare(rows, path):
+    """Example results against the ones stored in the repository. Computers round differently, so small limits are allowed."""
+    with open(path, newline='') as h: want = {r['image']: r for r in csv.DictReader(h)}
+    bad = [] if {r['image'] for r in rows} == set(want) else ['different images']
+    for r in rows:
+        for k, limit in (('axons', 2), ('median_g', .005), ('median_g_under2um', .01), ('median_g_2to4um', .01), ('median_g_over4um', .01), ('median_axon_um', .05)):
+            if r['image'] in want and abs(r[k] - float(want[r['image']][k])) > limit: bad.append(f"{r['image']} {k} is {r[k]}, expected {want[r['image']][k]}")
+    if bad: sys.exit('EXAMPLE DIFFERS:\n  ' + '\n  '.join(bad))
+    print('example ok: same results as the published version, within the stated limits')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--pixel', type=float); ap.add_argument('--test', action='store_true')
+    ap.add_argument('--example', action='store_true'); a = ap.parse_args()
+    if a.test: return test()
+    base = os.path.join(HERE, 'example') if a.example else HERE
+    src, res = os.path.join(base, 'images'), os.path.join(base, 'results')
+    files = sorted(f for f in os.listdir(src) if f.lower().endswith(('.tif', '.tiff', '.png')) and not f.startswith('.'))
+    if not files: sys.exit('put your raw images in the images folder first')
+    names = [re.sub(r'(\.ome)?\.[^.]+$', '', f, flags=re.I) for f in files]
+    if len(set(names)) < len(names): sys.exit('two images have the same name; rename one: ' + ', '.join(n for n, k in Counter(names).items() if k > 1))
+    jobs, todo, again, failed, seen = [], [], [], [], {}
+    for f, n in zip(files, names):
+        try:
+            img, px = load(os.path.join(src, f)); px = px or a.pixel
+            if not px: raise ValueError('no pixel size in the file; run again with --pixel')
+            if not .15 < px < .3: print(f'WARNING {n}: pixel size {px:.4f} um; this script was tuned at 0.217 (60x)')
+            folder = os.path.join(res, n); os.makedirs(folder, exist_ok=True); png = os.path.join(folder, n + '.png')
+            twin = seen.setdefault(img.tobytes(), n)
+            if twin != n: raise ValueError(f'same picture as {twin}; skipped so it is not counted twice, remove one from images')
+            if not os.path.exists(png) or not np.array_equal(io.imread(png), img):  # new, or converted differently now
+                for old in glob.glob(glob.escape(png[:-4]) + '_seg-*.png') + glob.glob(os.path.join(glob.escape(folder), 'second', '*.png')): os.remove(old)
+                io.imsave(png, img, check_contrast=False)
+            jobs.append((n, folder, px))
+            if not os.path.exists(png[:-4] + '_seg-myelin.png'): todo.append(png)
+            copy = os.path.join(folder, 'second', n + '.png')
+            if not os.path.exists(copy[:-4] + '_seg-myelin.png'): os.makedirs(os.path.dirname(copy), exist_ok=True); shutil.copy(png, copy); again.append(copy)
+        except Exception as e: failed.append(f'{n}: {e}')
+    for (name, folder, sha), files in zip(MODELS, (todo, again)):
+        if not files: continue
+        path = model(name, folder, sha); print(f'AxonDeepSeg {name}: {len(files)} image(s)', flush=True)
+        subprocess.run([os.path.join(os.path.dirname(sys.executable), 'ads_segment'), '-m', path, '-i', *files], cwd=res)
+    rows = []
+    for n, folder, px in jobs:
+        try:
+            r = process(n, folder, px); rows.append(r)
+            print(f"{n}: {r['axons']} axons ({r['check']} to check), median g-ratio {r['median_g']}" + (f"; {r['automatic_vs_you']}" if r['automatic_vs_you'] else '') + (f"  <-- {r['warning']}" if r['warning'] else ''), flush=True)
+        except Exception as e: failed.append(f'{n}: {e}')
+    if rows:
+        with open(os.path.join(res, 'summary.csv'), 'w', newline='') as h:
+            w = csv.DictWriter(h, rows[0]); w.writeheader(); w.writerows(rows)
+        print('saved results/summary.csv')
+    if failed: sys.exit('NOT DONE:\n  ' + '\n  '.join(failed))
+    if a.example: compare(rows, os.path.join(base, 'expected.csv'))
+
+
+if __name__ == '__main__':
+    main()

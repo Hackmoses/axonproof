@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AxonProof</title>
+<link rel="icon" href="data:,">
+<style>
+:root { --deep: #0f0f10; --bg: #141415; --raised: #232325; --line: rgba(237,237,237,.09); --text: #ededed; --second: #a1a1a6; --muted: #85858b;
+  --mark: #f2c230; --off: #f0656a; --added: #5cc8f0; --ease: cubic-bezier(.22,1,.36,1); }
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body { display: grid; grid-template-rows: auto minmax(0,1fr) auto; background: var(--bg); color: var(--text); font: 400 14px/20px ui-sans-serif, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
+header, footer { display: flex; align-items: center; gap: 8px; padding: 8px 12px; flex-wrap: wrap; }
+header { border-bottom: 1px solid var(--line); }
+footer { border-top: 1px solid var(--line); min-height: 48px; }
+.group { display: flex; gap: 4px; align-items: center; }
+.space { flex: 1; }
+[data-on] { display: none !important; }
+body[data-screen=grid] [data-on~=grid] { display: inline-flex !important; }
+body[data-screen=map] [data-on~=map] { display: inline-flex !important; }
+body[data-screen=edit] [data-on~=edit] { display: inline-flex !important; }
+body[data-screen=end] [data-on~=end] { display: inline-flex !important; }
+body[data-screen=trace] [data-on~=trace] { display: inline-flex !important; }
+button, select { height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--second); font: inherit; white-space: nowrap; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; transition: background-color .15s var(--ease), color .15s var(--ease); }
+button:hover, select:hover { background: var(--raised); color: var(--text); }
+button[aria-pressed=true] { background: var(--raised); color: var(--text); }
+button.main { background: var(--text); color: #171717; border-color: transparent; font-weight: 500; }
+button.main:hover { background: #fff; color: #171717; }
+button:disabled { opacity: .45; cursor: default; }
+select option { background: var(--raised); color: var(--text); }
+:focus-visible { outline: 2px solid var(--mark); outline-offset: 2px; }
+kbd { font: 400 12px/16px ui-monospace, "SF Mono", Menlo, Consolas, monospace; padding: 0 4px; border-radius: 4px; border: 1px solid currentColor; opacity: .6; }
+#where { font-variant-numeric: tabular-nums; color: var(--second); padding: 0 8px; white-space: nowrap; }
+#where b { font-weight: 500; color: var(--text); }
+#hint { color: var(--second); }
+#problem { color: var(--off); }
+main { position: relative; background: var(--deep); overflow: hidden; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+#finished { position: absolute; inset: 0; display: grid; place-content: center; gap: 8px; text-align: center; background: var(--deep); color: var(--second); }
+#finished h1 { font-size: 20px; line-height: 28px; font-weight: 500; color: var(--text); }
+#finished code { font: 400 13px/20px ui-monospace, Menlo, Consolas, monospace; color: var(--text); }
+[hidden], [data-on][hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+<body data-screen="grid">
+<header>
+  <div class="group" id="modes">
+    <button id="check" aria-pressed="true">Check</button>
+    <button id="trace" aria-pressed="false">Trace</button>
+  </div>
+  <select id="nerve" data-on="grid map edit end" aria-label="Nerve"></select>
+  <span id="where" aria-live="polite"></span>
+  <span class="space"></span>
+  <button id="whole" data-on="grid map end">Whole nerve <kbd>W</kbd></button>
+  <div class="group" data-on="map edit trace">
+    <button id="out" aria-label="Zoom out">−</button>
+    <button id="in" aria-label="Zoom in">+</button>
+    <button id="fit">Fit <kbd>0</kbd></button>
+  </div>
+</header>
+<main>
+  <canvas id="view" aria-label="Nerve image"></canvas>
+  <div id="finished" hidden><h1></h1><p></p></div>
+</main>
+<footer>
+  <span id="hint"></span>
+  <span id="problem" role="alert"></span>
+  <span class="space"></span>
+  <button id="hide" data-on="grid map edit trace">Hide lines <kbd>H</kbd></button>
+  <button id="back" data-on="grid map edit trace">Undo <kbd>Z</kbd></button>
+  <select id="skip" data-on="trace" aria-label="Skip this fibre"><option value="">Skip this fibre</option><option>blurry</option><option>cut or folded</option><option>not a fibre</option></select>
+  <button id="other" data-on="edit">Other outline <kbd>Tab</kbd></button>
+  <button id="none" data-on="edit">Not an axon <kbd>N</kbd></button>
+  <button id="reject" data-on="edit" title="Stays in the count, leaves the g-ratio">Reject lines <kbd>X</kbd></button>
+  <button id="prev" data-on="grid map end trace" aria-label="Previous">←</button>
+  <button id="next" data-on="grid map trace" aria-label="Next">→</button>
+  <button id="close" data-on="edit">Back <kbd>Esc</kbd></button>
+  <button id="go" class="main"></button>
+</footer>
+<script>
+const $ = id => document.getElementById(id), canvas = $('view'), ctx = canvas.getContext('2d')
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+const MARK = css('--mark'), OFF = css('--off'), ADDED = css('--added')
+let all, screen = 'grid', hidden = false, busy = false      // screens: grid, map (one square or the whole nerve), edit, end, trace
+let view = { x: 0, y: 0, k: 1 }                             // image point in the middle of the canvas, and zoom
+let nerve, image, data, page = 0, whole = false, fibre = 0  // what is on screen
+let one = null, from = null, grab = null                    // the fibre being fixed, where to return to, the line being dragged
+let undo = [], strokes = [], inner = null, pen = null, drag = null, hover = null
+const ready = new Map()                                     // this nerve and the next one, so 50 nerves do not fill the memory
+
+const load = async url => { const r = await fetch(url); if (!r.ok) throw Error('The review window in Terminal is not answering'); return r.json() }
+const say = text => { $('problem').textContent = text || '' }
+async function save(action, target, more) {
+  if (busy) return false
+  busy = true
+  try {
+    const r = await fetch('/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nerve: nerve.code, action, target: String(target), ...more }) })
+    const answer = await r.json()
+    if (!r.ok) { say(answer.error); return false }
+    say(''); return true
+  } catch { say('Not saved. Check that the Terminal window is still open'); return false } finally { busy = false }
+}
+
+// ---- loading
+const outline = p => { const q = new Path2D(); p.forEach(([x, y], i) => i ? q.lineTo(x, y) : q.moveTo(x, y)); q.closePath(); return q }
+function picture(code) {
+  const key = 'image ' + code
+  if (!ready.has(key)) ready.set(key, (async () => { const i = new Image(); i.src = '/image/' + encodeURIComponent(code); await i.decode(); return i })())
+  return ready.get(key)
+}
+function details(code) {
+  if (!ready.has(code)) ready.set(code, (async () => {
+    const d = await load('/outlines/' + encodeURIComponent(code)); d.axon = {}
+    for (const a of d.axons) { d.axon[a.id] = a; paths(a, d) }
+    d.border = d.edge.map(outline)
+    for (const k of ['removed', 'bad', 'done']) d[k] = new Set(d[k])
+    return d
+  })())
+  return ready.get(code)
+}
+function paths(a, d) { const l = d.lines[a.id] || a; a.in = outline(l.inner); a.out = l.outer && outline(l.outer) }
+const model = id => id[0] === 'm'                           // an axon only the second model has, not counted until you say so
+const counted = id => model(id) ? id in data.added : !data.removed.has(id)
+async function openNerve(code, at) {
+  $('hint').textContent = 'Loading the nerve'
+  let picked, got
+  try { [picked, got] = await Promise.all([picture(code), details(code)]) } catch (e) { ready.delete(code); return say(e.message) }
+  image = picked; data = got; nerve = all.nerves.find(n => n.code === code); undo = []; hover = null; $('nerve').value = code
+  const next = all.nerves.find(n => !n.approved && n.code !== code), keep = [code, next?.code]
+  for (const k of ready.keys()) if (!keep.includes(k.replace('image ', ''))) ready.delete(k)
+  if (next) { picture(next.code).catch(() => 0); details(next.code).catch(() => 0) }
+  if (at !== undefined) return openPage(at)
+  const first = data.pages.findIndex((_, i) => !data.done.has(i)); first < 0 ? openEnd() : openPage(first)
+}
+function openPage(i) { page = i; whole = false; hover = null; go(data.pages[i].kind === 'square' ? 'map' : 'grid'); if (screen === 'map') fit(); else draw() }
+function openEnd() { page = data.pages.length; whole = false; go('end') }
+function openWhole() { whole = true; go('map'); fit() }
+function openOne(id) {
+  const a = data.axon[id], l = data.lines[id] || a
+  from = { screen, whole, view: { ...view } }
+  one = { id, inner: dense(l.inner), outer: dense(l.outer), other: a.other && dense(a.other), changed: false, steps: [] }
+  go('edit'); fit()
+}
+function closeOne() { const f = from; one = null; whole = f.whole; view = f.view; go(f.screen); draw() }
+async function openFibre(i) {
+  const code = all.fibres[i].nerve, picked = await picture(code)
+  image = picked; nerve = all.nerves.find(n => n.code === code); fibre = i; strokes = []; inner = null; go('trace'); fit()
+}
+function go(s) { screen = s; document.body.dataset.screen = s; hidden = false; $('hide').setAttribute('aria-pressed', false); $('finished').hidden = s !== 'end'; say(''); show() }
+
+// ---- labels
+const WORDS = { lines: ['Lines', 'Tap a fibre whose lines miss the edge, then approve the page'], doubt: ['Doubtful axons', 'Yellow is counted, red is not. Tap to switch'], square: ['Missed axons', 'Tap an axon without lines to add it. Tap a line to fix or remove it'] }
+function show() {
+  const t = screen === 'trace', b = (x, k) => `${x} <kbd>${k}</kbd>`
+  $('check').setAttribute('aria-pressed', !t); $('trace').setAttribute('aria-pressed', t); $('modes').hidden = !all.fibres.length; $('skip').value = ''
+  $('whole').setAttribute('aria-pressed', whole)
+  if (!t) for (const o of $('nerve').options) { const n = all.nerves.find(v => v.code === o.value); o.textContent = `${n.code}, ` + (n.approved ? 'approved' : `${n.done.length} of ${n.pages} pages`) }
+  if (t) {
+    $('where').innerHTML = `Fibre <b>${fibre + 1}</b> of ${all.fibres.length}` + (all.fibres[fibre].done ? ', saved' : '')
+    $('hint').textContent = inner ? 'Now draw around the outer edge of the same dark ring' : 'Draw around the inner edge of the dark ring. Hold and drag, or click point by point'
+    $('go').innerHTML = b(inner ? 'Save fibre' : 'Inner edge done', 'Enter')
+  } else if (screen === 'edit') {
+    $('where').textContent = data.bad.has(one.id) ? 'Rejected lines' : data.lines[one.id] ? 'Fixed by you' : ''
+    $('hint').textContent = 'Drag the inner or outer line. It snaps to the edge, hold Alt to stop that'
+    $('other').disabled = !one.other; $('go').innerHTML = b('Approve', 'Space')
+  } else if (screen === 'end') {
+    const s = data.pages.filter(p => p.kind === 'lines').flatMap(p => p.items), n = f => s.filter(f).length, un = nerve.approved
+    $('where').textContent = un ? 'Approved' : 'All pages approved'; $('hint').textContent = ''
+    $('finished').querySelector('h1').textContent = un ? `${nerve.code} is approved` : `Is ${nerve.code} ready?`
+    $('finished').querySelector('p').textContent = `${s.length} fibres checked, ${n(i => i in data.lines)} fixed, ${n(i => data.bad.has(i))} rejected, ${data.removed.size} axons removed, ${Object.keys(data.added).length} added`
+    $('go').innerHTML = b(un ? 'Next nerve' : 'Approve nerve', 'Enter')
+  } else if (whole) {
+    $('where').textContent = 'Whole nerve'; $('hint').textContent = 'Zoom in and tap any axon to fix it'; $('go').innerHTML = b('Back to pages', 'Esc')
+  } else {
+    const [name, text] = WORDS[data.pages[page].kind]
+    $('where').innerHTML = `${name}, page <b>${page + 1}</b> of ${data.pages.length}` + (data.done.has(page) ? ', approved' : ''); $('hint').textContent = text
+    $('go').innerHTML = b('Approve page', 'Space')
+  }
+}
+
+// ---- drawing
+const size = () => canvas.getBoundingClientRect()
+function draw() {
+  if (!image || screen === 'end' || screen !== 'trace' && !data) return
+  const b = size(), d = devicePixelRatio || 1
+  if (canvas.width !== Math.round(b.width * d) || canvas.height !== Math.round(b.height * d)) { canvas.width = Math.round(b.width * d); canvas.height = Math.round(b.height * d) }
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.lineJoin = 'round'
+  if (screen === 'grid') return drawGrid(b, d)
+  ctx.setTransform(view.k * d, 0, 0, view.k * d, (b.width / 2 - view.x * view.k) * d, (b.height / 2 - view.y * view.k) * d)
+  ctx.imageSmoothingEnabled = view.k < 14; ctx.drawImage(image, 0, 0)
+  const px = 1 / view.k; ({ map: drawMap, edit: drawOne, trace: drawTrace })[screen](px); scaleBar(b, d, view.k)
+}
+function scaleBar(b, d, k) {                                // 10 um, always true to the zoom
+  const um = 10 / nerve.px * k, y = b.height - 20
+  ctx.setTransform(d, 0, 0, d, 0, 0); ctx.font = '12px ui-monospace, Menlo, Consolas, monospace'
+  ctx.fillStyle = 'rgba(15,15,16,.72)'; ctx.fillRect(12, y - 24, Math.max(um, 44) + 16, 36)
+  ctx.fillStyle = '#ededed'; ctx.fillRect(20, y, um, 3); ctx.fillText('10 µm', 20, y - 8)
+}
+function lines(a, px, strong) {
+  const on = counted(a.id), bad = data.bad.has(a.id)
+  ctx.strokeStyle = on && !bad ? MARK : OFF; ctx.setLineDash(on && !bad ? [] : [4 * px, 4 * px]); ctx.lineWidth = (strong ? 2 : 1.75) * px; ctx.stroke(a.in)
+  if (a.out && on) { ctx.lineWidth = (strong ? 1.75 : 1) * px; ctx.globalAlpha = strong ? 1 : .6; ctx.stroke(a.out); ctx.globalAlpha = 1 }
+  ctx.setLineDash([])
+  if (!on && !strong) { const r = 6 * px; ctx.lineWidth = 2 * px; ctx.beginPath(); ctx.moveTo(a.x - r, a.y - r); ctx.lineTo(a.x + r, a.y + r); ctx.moveTo(a.x + r, a.y - r); ctx.lineTo(a.x - r, a.y + r); ctx.stroke() }
+}
+let tiles = []
+function drawGrid(b, d) {
+  const p = data.pages[page], N = 24, gap = 4, full = b; b = { width: b.width, height: b.height - 40 }        // the scale bar gets its own strip
+  let cols = 1, best = 0
+  for (let c = 1; c <= N; c++) { const s = Math.min(b.width / c, b.height / Math.ceil(N / c)); if (s > best) { best = s; cols = c } }
+  const w = b.width / cols, h = b.height / Math.ceil(N / cols)
+  const reach = Math.max(12, ...p.items.map(i => { const a = data.axon[i]; return Math.max(...(a.outer || a.inner).map(([x, y]) => Math.max(Math.abs(x - a.x), Math.abs(y - a.y)))) })) + 5
+  const k = Math.min(w - gap, h - gap) / 2 / reach          // one scale for the whole page
+  tiles = p.items.map((id, i) => ({ id, x: (i % cols) * w, y: Math.floor(i / cols) * h, w, h }))
+  for (const t of tiles) {
+    const a = data.axon[t.id], px = 1 / k
+    ctx.save(); ctx.setTransform(d, 0, 0, d, 0, 0); ctx.beginPath(); ctx.rect(t.x + gap / 2, t.y + gap / 2, w - gap, h - gap); ctx.clip()
+    ctx.setTransform(k * d, 0, 0, k * d, (t.x + w / 2 - a.x * k) * d, (t.y + h / 2 - a.y * k) * d); ctx.imageSmoothingEnabled = k < 14; ctx.drawImage(image, 0, 0)
+    if (!hidden) lines(a, px, true)
+    ctx.setTransform(d, 0, 0, d, 0, 0)
+    if (hover === t.id) { ctx.strokeStyle = '#ededed'; ctx.lineWidth = 4; ctx.strokeRect(t.x + gap / 2, t.y + gap / 2, w - gap, h - gap) }
+    if (t.id in data.lines) { ctx.fillStyle = 'rgba(15,15,16,.72)'; ctx.fillRect(t.x + gap / 2, t.y + gap / 2, 44, 20); ctx.fillStyle = MARK; ctx.font = '12px ui-sans-serif, -apple-system, "Segoe UI", sans-serif'; ctx.fillText('Fixed', t.x + 8, t.y + 16) }
+    ctx.restore()
+  }
+  scaleBar(full, d, k)
+}
+const box = () => whole ? [0, 0, nerve.w, nerve.h] : data.pages[page].box
+function drawMap(px) {
+  const [x, y, w, h] = box()
+  if (!hidden) {
+    ctx.save(); ctx.beginPath(); ctx.rect(x - 40, y - 40, w + 80, h + 80); ctx.clip()
+    for (const a of data.axons) if (!model(a.id)) lines(a, px, hover === a.id)
+    ctx.strokeStyle = ADDED; ctx.lineWidth = 2 * px
+    for (const [ax, ay] of Object.values(data.added)) { ctx.beginPath(); ctx.arc(ax, ay, 8 * px, 0, 7); ctx.moveTo(ax - 4 * px, ay); ctx.lineTo(ax + 4 * px, ay); ctx.moveTo(ax, ay - 4 * px); ctx.lineTo(ax, ay + 4 * px); ctx.stroke() }
+    ctx.restore()
+    for (const [colour, dash] of [['#0f0f10', []], ['#ededed', [8 * px, 8 * px]]]) { ctx.strokeStyle = colour; ctx.setLineDash(dash); ctx.lineWidth = 2 * px; data.border.forEach(p => ctx.stroke(p)) }  // dark under light, seen on any tissue
+    ctx.setLineDash([])
+  }
+  if (!whole) { ctx.fillStyle = 'rgba(15,15,16,.62)'; ctx.beginPath(); ctx.rect(-5000, -5000, nerve.w + 10000, nerve.h + 10000); ctx.rect(x, y, w, h); ctx.fill('evenodd') }
+}
+const trail = (p, close) => { ctx.beginPath(); p.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); if (close) ctx.closePath(); ctx.stroke() }
+function drawOne(px) {
+  if (hidden) return
+  ctx.globalAlpha = .35; ctx.strokeStyle = MARK; ctx.lineWidth = 1 * px
+  for (const a of data.axons) if (a.id !== one.id && !model(a.id) && Math.hypot(a.x - view.x, a.y - view.y) * view.k < 1600) { ctx.stroke(a.in); if (a.out) ctx.stroke(a.out) }
+  ctx.globalAlpha = 1
+  if (one.other) { ctx.strokeStyle = '#ededed'; ctx.setLineDash([5 * px, 5 * px]); ctx.lineWidth = 1.25 * px; trail(one.other, true); ctx.setLineDash([]) }
+  ctx.strokeStyle = data.bad.has(one.id) ? OFF : MARK
+  for (const part of ['outer', 'inner']) { ctx.lineWidth = ((grab?.part || hover) === part ? 3.5 : 2) * px; trail(one[part], true) }
+}
+function drawTrace(px) {
+  if (hidden) return
+  const f = all.fibres[fibre]
+  ctx.strokeStyle = MARK; ctx.lineWidth = 1.75 * px
+  if (inner) trail(inner, true)
+  const now = strokes.flat(); if (now.length) { trail(now, false); ctx.fillStyle = MARK; ctx.beginPath(); ctx.arc(...now[0], 3 * px, 0, 7); ctx.fill() }
+  ctx.fillStyle = OFF; ctx.beginPath(); ctx.arc(f.x, f.y, 3 * px, 0, 7); ctx.fill()
+}
+
+// ---- moving around
+const toImage = e => { const b = size(); return [(e.clientX - b.left - b.width / 2) / view.k + view.x, (e.clientY - b.top - b.height / 2) / view.k + view.y] }
+function zoom(f, at) {
+  if (screen === 'grid' || screen === 'end') return
+  const k = Math.min(60, Math.max(.4, view.k * f)), [x, y] = at || [view.x, view.y]
+  view.x = x + (view.x - x) * view.k / k; view.y = y + (view.y - y) * view.k / k; view.k = k; draw()
+}
+function fit() {
+  const b = size(); let x, y, w, h
+  if (screen === 'edit') { const xs = one.outer.map(p => p[0]), ys = one.outer.map(p => p[1]); x = Math.min(...xs) - 6; y = Math.min(...ys) - 6; w = Math.max(...xs) + 6 - x; h = Math.max(...ys) + 6 - y }
+  else if (screen === 'trace') [x, y, w, h] = [all.fibres[fibre].x - 60, all.fibres[fibre].y - 60, 120, 120]
+  else if (screen === 'map') [x, y, w, h] = box()
+  else return draw()
+  view = { x: x + w / 2, y: y + h / 2, k: Math.min(b.width / (w + 16), b.height / (h + 16)) }; draw()
+}
+
+// ---- dragging a line
+function dense(p) {                                         // points about .7 px apart, so a pull bends the line smoothly
+  const out = []
+  p.forEach(([x, y], i) => { const [u, v] = p[(i + 1) % p.length], n = Math.max(1, Math.round(Math.hypot(u - x, v - y) / .7)); for (let k = 0; k < n; k++) out.push([x + (u - x) * k / n, y + (v - y) * k / n]) })
+  return out
+}
+function nearest(p, limit) {
+  let best = null
+  for (const part of ['inner', 'outer']) one[part].forEach(([x, y], i) => { const d = Math.hypot(x - p[0], y - p[1]) * view.k; if (d < limit && (!best || d < best.d)) best = { part, i, d } })
+  return best
+}
+function pull(p) {
+  const { start, at, far, most } = grab, dx = p[0] - at[0], dy = p[1] - at[1], wide = Math.min(Math.max(34 / view.k, 1.2, .7 * Math.hypot(dx, dy)), most)  // a longer pull bends a longer part
+  const weight = grab.weight = far.map(s => Math.exp(-s * s / 2 / wide / wide))
+  one[grab.part] = start.map(([x, y], i) => [x + dx * weight[i], y + dy * weight[i]])
+}
+let pixels = null
+function light(x, y) {                                      // brightness between pixels, 0 to 255
+  if (pixels?.of !== image) { const c = document.createElement('canvas'); c.width = image.naturalWidth; c.height = image.naturalHeight; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(image, 0, 0); pixels = { of: image, w: c.width, h: c.height, d: g.getImageData(0, 0, c.width, c.height).data } }
+  x = Math.min(Math.max(x - .5, 0), pixels.w - 1.001); y = Math.min(Math.max(y - .5, 0), pixels.h - 1.001)
+  const i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, at = (a, b) => pixels.d[4 * (b * pixels.w + a)]
+  return (at(i, j) * (1 - u) + at(i + 1, j) * u) * (1 - v) + (at(i, j + 1) * (1 - u) + at(i + 1, j + 1) * u) * v
+}
+function snap() {                                           // the moved part goes to the strongest edge within 2.5 px
+  const p = one[grab.part], n = p.length, sign = grab.part === 'inner' ? -1 : 1
+  let turn = 0; p.forEach(([x, y], i) => { const [u, v] = p[(i + 1) % n]; turn += x * v - u * y })
+  const normal = i => { const [a, b] = p[(i + 3) % n], [c, d] = p[(i - 3 + n) % n], l = Math.hypot(a - c, b - d) || 1; return turn > 0 ? [(b - d) / l, (c - a) / l] : [(d - b) / l, (a - c) / l] }
+  const shift = p.map(([x, y], i) => {
+    if (grab.weight[i] < .05) return 0
+    const [a, b] = normal(i); let best = 8, to = 0
+    for (let t = -2.5; t <= 2.5; t += .25) { const s = sign * (light(x + a * (t + .75), y + b * (t + .75)) - light(x + a * (t - .75), y + b * (t - .75))) * (1 - .12 * Math.abs(t)); if (s > best) { best = s; to = t } }
+    return to
+  })
+  const calm = shift.map((_, i) => { const q = []; for (let k = -4; k <= 4; k++) q.push(shift[(i + k + n) % n]); return q.sort((a, b) => a - b)[4] })
+  one[grab.part] = p.map(([x, y], i) => { let s = 0; for (let k = -2; k <= 2; k++) s += calm[(i + k + n) % n] / 5; s *= Math.min(1, 2 * grab.weight[i]); const [a, b] = normal(i); return [x + a * s, y + b * s] })
+}
+function start(p) {
+  const hit = nearest(p, 24); if (!hit) return false
+  const line = one[hit.part], n = line.length, step = line.map(([x, y], i) => { const [u, v] = line[(i + 1) % n]; return Math.hypot(u - x, v - y) }), whole = step.reduce((a, b) => a + b, 0)
+  const far = Array(n).fill(0)
+  for (let k = 1, s = 0; k < n; k++) { s += step[(hit.i + k - 1) % n]; far[(hit.i + k) % n] = Math.min(s, whole - s) }
+  one.steps.push({ inner: one.inner, outer: one.outer, changed: one.changed })
+  grab = { part: hit.part, at: p, start: line, far, most: whole / 6 }; return true
+}
+function release(e) {
+  const moved = grab.start !== one[grab.part]
+  if (!moved) one.steps.pop(); else { if (!e.altKey) snap(); one.changed = true }
+  grab = null; draw()
+}
+
+// ---- deciding
+const opposite = { remove: 'keep', keep: 'remove', bad_outline: 'good_outline', good_outline: 'bad_outline', add: 'unadd', unadd: 'add' }
+async function set(action, id, more) {
+  if (!await save(action, id, more)) return false
+  if (action === 'remove') data.removed.add(id); if (action === 'keep') data.removed.delete(id)
+  if (action === 'bad_outline') data.bad.add(id); if (action === 'good_outline') data.bad.delete(id)
+  if (action === 'add') data.added[id] = [more.x, more.y]; if (action === 'unadd') delete data.added[id]
+  if (action === 'lines') data.lines[id] = more; if (action === 'script_lines') delete data.lines[id]
+  if (action === 'lines' || action === 'script_lines') paths(data.axon[id], data)
+  return true
+}
+async function choose(...step) { if (await set(...step)) { undo.push(step); draw(); return true } }
+function toggle(id) {                                       // counted or not
+  const a = data.axon[id]
+  return model(id) ? choose(id in data.added ? 'unadd' : 'add', id, { x: a.x, y: a.y }) : choose(data.removed.has(id) ? 'keep' : 'remove', id)
+}
+function under(p) {
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0)
+  const mine = data.axons.filter(a => !model(a.id) && inside(a.x, a.y)), hit = mine.find(a => ctx.isPointInPath(a.in, ...p)) || mine.find(a => a.out && ctx.isPointInPath(a.out, ...p))
+  ctx.restore(); return hit?.id
+}
+const inside = (x, y) => { const [a, b, w, h] = box(); return x >= a && x < a + w && y >= b && y < b + h }
+const tile = e => { const b = size(), x = e.clientX - b.left, y = e.clientY - b.top; return tiles.find(t => x >= t.x && x < t.x + t.w && y >= t.y && y < t.y + t.h)?.id }
+function tapMap(p) {
+  if (!inside(...p)) return say('That is outside this square')
+  const near = Object.entries(data.added).find(([, [x, y]]) => Math.hypot(x - p[0], y - p[1]) < 9 / view.k), id = under(p)
+  if (near) return choose('unadd', near[0], { x: near[1][0], y: near[1][1] })
+  if (id) return openOne(id)
+  const used = Object.keys(data.added).concat(undo.map(u => u[1])).map(k => +(/^n(\d+)$/.exec(k) || [0, 0])[1])
+  return choose('add', 'n' + (1 + Math.max(0, ...used)), { x: p[0], y: p[1] })
+}
+async function approve() {
+  if (busy) return
+  if (screen === 'trace') return approveTrace()
+  if (screen === 'edit') {
+    const id = one.id
+    if (one.changed && !await set('lines', id, { inner: one.inner, outer: one.outer })) return
+    if (data.bad.has(id) && !await set('good_outline', id) || data.removed.has(id) && !await set('keep', id)) return
+    return closeOne()
+  }
+  if (screen === 'end') {
+    if (!nerve.approved) { if (!await save('approve_nerve', '')) return; nerve.approved = true }
+    const next = all.nerves.find(n => !n.approved)
+    if (next) return openNerve(next.code)
+    show(); $('finished').querySelector('h1').textContent = 'Every nerve is approved'; $('finished').querySelector('p').innerHTML = 'Press Ctrl+C in Terminal, then type <code>bash review.sh --report</code>'; return
+  }
+  if (whole) return leaveWhole()
+  if (!data.done.has(page)) { if (!await save('approve_page', page)) return; data.done.add(page); nerve.done.push(page) }
+  const n = data.pages.length, next = [...Array(n).keys()].map(i => (page + 1 + i) % n).find(i => !data.done.has(i))
+  next === undefined ? openEnd() : openPage(next)
+}
+const leaveWhole = () => page < data.pages.length ? openPage(page) : openEnd()
+async function reject() { if (screen === 'edit' && await choose(data.bad.has(one.id) ? 'good_outline' : 'bad_outline', one.id)) closeOne() }
+async function notAxon() { if (screen === 'edit' && await toggle(one.id)) closeOne() }
+function swap() {
+  if (!one?.other) return
+  one.steps.push({ inner: one.inner, outer: one.outer, other: one.other, changed: one.changed }); [one.outer, one.other] = [one.other, one.outer]; one.changed = true; draw()
+}
+async function approveTrace() {
+  const now = strokes.flat()
+  if (now.length < 3) return say(inner ? 'Draw the outer edge first' : 'Draw the inner edge first')
+  if (!inner) { inner = now; strokes = []; say(''); show(); return draw() }
+  if (await save('trace', all.fibres[fibre].target, { inner, outer: now })) nextFibre()
+}
+function nextFibre() {
+  all.fibres[fibre].done = true
+  const n = all.fibres.length, next = [...Array(n).keys()].map(i => (fibre + 1 + i) % n).find(i => !all.fibres[i].done)
+  next === undefined ? begin('check') : openFibre(next)
+}
+async function back() {
+  say('')
+  if (screen === 'trace') { if (strokes.length) strokes.pop(); else if (inner) { strokes = [inner]; inner = null }; show(); return draw() }
+  if (screen === 'edit') { const s = one.steps.pop(); if (!s) return say('Nothing to undo here'); Object.assign(one, s); return draw() }
+  if (screen === 'end') return
+  const u = undo[undo.length - 1]; if (!u) return say('Nothing to undo in this nerve since you opened it')
+  if (await set(opposite[u[0]], u[1], u[2])) { undo.pop(); draw() }
+}
+function move(by) {
+  if (screen === 'trace') return openFibre((fibre + by + all.fibres.length) % all.fibres.length)
+  if (screen === 'edit' || whole) return
+  const to = page + by; if (to < 0) return
+  if (to < data.pages.length) openPage(to); else if (data.done.size === data.pages.length) openEnd()
+}
+function begin(m) {
+  if (m === 'trace') return openFibre(Math.max(all.fibres.findIndex(f => !f.done), 0))
+  return openNerve((all.nerves.find(n => !n.approved) || all.nerves[0]).code)
+}
+
+// ---- input
+canvas.onpointerdown = e => {
+  if (e.button > 1) return
+  canvas.setPointerCapture(e.pointerId)
+  const pan = e.button === 1 || e.shiftKey
+  if (screen === 'grid') return
+  if (screen === 'trace' && !pan) { pen = [toImage(e)]; strokes.push(pen); say(''); return draw() }
+  if (screen === 'edit' && !pan && start(toImage(e))) return
+  drag = { x: e.clientX, y: e.clientY, moved: pan }; e.preventDefault()
+}
+canvas.onpointermove = e => {
+  if (grab) { pull(toImage(e)); return draw() }
+  if (drag) {
+    if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return
+    view.x -= (e.clientX - drag.x) / view.k; view.y -= (e.clientY - drag.y) / view.k; drag = { x: e.clientX, y: e.clientY, moved: true }; return draw()
+  }
+  const p = toImage(e)
+  if (pen) { const q = pen[pen.length - 1]; if (Math.hypot(p[0] - q[0], p[1] - q[1]) * view.k > 3) { pen.push(p); draw() } return }
+  const h = screen === 'grid' ? tile(e) : screen === 'map' && data ? (inside(...p) ? under(p) : undefined) : screen === 'edit' ? nearest(p, 24)?.part : undefined
+  if (h !== hover) { hover = h; draw() }
+  canvas.style.cursor = screen === 'grid' ? (h ? 'pointer' : 'default') : screen === 'edit' ? (h ? 'grab' : 'move') : 'crosshair'
+}
+canvas.onpointerup = e => {
+  const tapped = drag && !drag.moved; drag = pen = null
+  if (grab) return release(e)
+  if (busy) return
+  if (screen === 'grid') { const id = tile(e); if (id) data.pages[page].kind === 'lines' ? openOne(id) : toggle(id) }
+  else if (screen === 'map' && tapped) tapMap(toImage(e))
+}
+canvas.onpointercancel = () => { if (grab) { one[grab.part] = grab.start; one.steps.pop() } grab = pen = drag = null; draw() }
+canvas.onwheel = e => { e.preventDefault(); if (screen === 'grid') return; if (e.ctrlKey || e.metaKey) zoom(Math.exp(-e.deltaY / 120), toImage(e)); else { view.x += e.deltaX / view.k; view.y += e.deltaY / view.k; draw() } }
+const hide = on => { hidden = on; $('hide').setAttribute('aria-pressed', on); draw() }
+const escape = () => { if (screen === 'edit') closeOne(); else if (whole) leaveWhole() }
+const toWhole = () => { if (screen === 'edit' || screen === 'trace') return; whole ? leaveWhole() : openWhole() }
+const on = (id, f) => { $(id).onclick = () => { $(id).blur(); f() } }
+on('check', () => begin('check')); on('trace', () => begin('trace')); on('whole', toWhole)
+$('nerve').onchange = e => { openNerve(e.target.value); e.target.blur() }
+on('in', () => zoom(1.4)); on('out', () => zoom(1 / 1.4)); on('fit', fit); on('hide', () => hide(!hidden)); on('back', back); on('prev', () => move(-1)); on('next', () => move(1))
+on('go', approve); on('other', swap); on('none', notAxon); on('reject', reject); on('close', escape)
+$('skip').onchange = async e => { const reason = e.target.value; e.target.blur(); if (reason && await save('skip_trace', all.fibres[fibre].target, { reason })) nextFibre(); else show() }
+onkeydown = e => {
+  if (e.metaKey && e.key !== 'z' || e.ctrlKey && e.key !== 'z' || e.target.tagName === 'SELECT') return
+  const k = e.key.toLowerCase(), enter = screen === 'trace' || screen === 'end'
+  if (k === 'alt') return e.preventDefault()
+  if (k === 'h') { if (!e.repeat) hide(true); return }
+  const act = { ' ': !enter && approve, enter: enter && approve, z: back, backspace: back, 0: fit, '+': () => zoom(1.4), '=': () => zoom(1.4), '-': () => zoom(1 / 1.4), escape,
+    w: toWhole, x: reject, n: notAxon, tab: screen === 'edit' && !e.shiftKey && one.other && swap, arrowleft: () => move(-1), arrowright: () => move(1) }[k]
+  if (act) { e.preventDefault(); if (!e.repeat || '+-='.includes(k)) act() } else if (k === ' ') e.preventDefault()
+}
+onkeyup = e => { if (e.key.toLowerCase() === 'h') hide(false) }
+new ResizeObserver(draw).observe(canvas);
+(async () => {
+  try {
+    all = await load('/overview'); for (const n of all.nerves) $('nerve').add(new Option(n.code, n.code))
+    await begin(all.fibres.some(f => !f.done) ? 'trace' : 'check')
+  } catch (e) { say(e.message) }
+})()
+</script>
+</html>

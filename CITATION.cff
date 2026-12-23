@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: If you use this software, please cite it together with AxonDeepSeg.
+title: "AxonProof: axon counts and g-ratios from toluidine blue nerve sections, checked by a person"
+abstract: Axon counts and g-ratios from 60x toluidine blue nerve sections, with blinded human review.
+type: software
+version: 1.5
+license: MIT
+authors:
+  - alias: Hackmoses
+references:
+  - type: article
+    title: "AxonDeepSeg: automatic axon and myelin segmentation from microscopy data using convolutional neural networks"
+    authors:
+      - {family-names: Zaimi, given-names: Aldo}
+      - {family-names: Wabartha, given-names: Maxime}
+      - {family-names: Herman, given-names: Victor}
+      - {family-names: Antonsanti, given-names: Pierre-Louis}
+      - {family-names: Perone, given-names: Christian S.}
+      - {family-names: Cohen-Adad, given-names: Julien}
+    journal: Scientific Reports
+    year: 2018
+    volume: 8
+    issue: 1
+    start: 3816
+    doi: 10.1038/s41598-018-22181-4

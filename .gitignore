@@ -1,0 +1,9 @@
+env/
+images/*
+!images/.gitkeep
+results/
+review/
+example/results/
+__pycache__/
+.DS_Store
+axondeepseg.log
