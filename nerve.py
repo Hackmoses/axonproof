@@ -9,11 +9,11 @@ import argparse, csv, glob, hashlib, json, os, re, shutil, subprocess, sys, zipf
 from collections import Counter
 import numpy as np, tifffile
 from roifile import ImagejRoi
-from scipy import ndimage as ndi
+from scipy import fft, ndimage as ndi
 from scipy.spatial import cKDTree
 from skimage import draw, filters, io, measure, morphology, segmentation
 
-VERSION = '1.5'  # raise it whenever a measurement rule changes; do not mix versions in one study
+VERSION = '1.6'  # raise it whenever a measurement rule changes; do not mix versions in one study
 HERE = os.path.dirname(os.path.abspath(__file__))
 # AxonDeepSeg models, release r20240416: name, folder, sha256. The first one is measured, the second only points out doubtful axons.
 MODELS = (('generalist', 'model_seg_generalist_light', 'bb5ca46db6727b90a31054b747be04aac6c69cae1efd0a308ff45c093d211ebb'),
@@ -125,6 +125,23 @@ def whole(img, lab):
     return out
 
 
+def tail(r, t, m, free, dark, C):
+    """Follow the narrow ends of an axon. They are dimmer than the body, so they are judged against their own surroundings, halfway
+    between the brightest and darkest point nearby. The limits are low where AxonDeepSeg saw axon (m) and higher beyond it.
+    Grey cytoplasm hugs the axon, so a piece is taken only if it is narrow, points away and is dark all round."""
+    lo, hi = ndi.minimum_filter(r, footprint=morphology.disk(4)), ndi.maximum_filter(r, footprint=morphology.disk(1))
+    seen = ndi.binary_dilation(m); need = np.where(seen, .15, .3)
+    thin = free & ~t & (hi - lo > need * C) & (r > (hi + lo) / 2) & (r > dark + need * C) & (seen | (r < dark + C))
+    lab = measure.label(thin | t, connectivity=1); grown = lab == lab[t][0]
+    away = ndi.distance_transform_edt(~t); more = measure.label(grown & (away > 1.5), connectivity=2); out = t.copy()
+    for p in measure.regionprops(more):
+        q = more == p.label; far = away[q].max()
+        if far < 4 or (away[q] < 2.5).sum() > 5 or q.sum() > min(4 * (far - 1), .8 * t.sum()): continue
+        rim = ndi.binary_dilation(q, structure=morphology.disk(2)) & ~ndi.binary_dilation(q) & (away > 2)
+        if (r[rim] < dark + .5 * C).mean() > .9: out |= q | ndi.binary_dilation(q, structure=morphology.disk(1)) & grown
+    return ndi.binary_fill_holes(out)
+
+
 def edges(img, lab, keep_axons=False):
     """Axon edge = halfway from bright core to dark ring. Outer edge = first real dark-to-light step met when
     tracing outward from the axon, so grey cytoplasm, white space or a touching neighbour outside do not move it.
@@ -135,7 +152,7 @@ def edges(img, lab, keep_axons=False):
     n = lab.max(); inner = np.zeros_like(lab); dark, core = np.zeros(n + 1), np.zeros(n + 1)
     for i, sl in enumerate(ndi.find_objects(lab), 1):
         if sl is None: continue
-        b = tuple(slice(max(q.start - 8, 0), q.stop + 8) for q in sl)
+        b = tuple(slice(max(q.start - 20, 0), q.stop + 20) for q in sl)  # room for a thin end
         m, r = lab[b] == i, fine[b]
         ring = ndi.binary_dilation(m, iterations=5) & (lab[b] == 0)
         dark[i] = np.percentile(r[ring], 20) if ring.any() else r[m].min()
@@ -146,7 +163,9 @@ def edges(img, lab, keep_axons=False):
             tl = measure.label(t, connectivity=1)
             if tl.max(): t = tl == np.argmax(np.bincount(tl.ravel())[1:]) + 1
             if t.sum() < .5 * m.sum(): t = m
-        inner[b][t] = i; core[i] = np.percentile(r[t], 75)
+        core[i] = np.percentile(r[t], 75)
+        if not keep_axons: t = tail(r, t, m, (lab[b] == 0) & (inner[b] == 0) | m, dark[i], core[i] - dark[i])
+        inner[b][t] = i
     k = core > 0; usual = np.median(dark[k]) + .3 * np.median(core[k] - dark[k]) if k.any() else 0
     # share the space between touching fibres along the bright seam
     own = segmentation.expand_labels(inner, 2)
@@ -382,6 +401,29 @@ def process(name, folder, px):
                 corrected_by_you='yes' if note else 'no', automatic_vs_you=note, pixel_um=round(px, 5), version=VERSION)
 
 
+def overlaps(names, folder):
+    """Images that show the same fibres: name -> text. The shift comes from the whole picture and must then put axons on axons.
+    shortcut: does not see a picture that was rotated, mirrored or taken at another zoom, add that if it ever happens"""
+    pics, at = [io.imread(os.path.join(folder, n, n + '.png')) for n in names], []
+    for n in names:
+        with open(os.path.join(folder, n, n + '_fibres.csv'), newline='') as h: at.append(np.array([[float(r['y']), float(r['x'])] for r in csv.DictReader(h)]))
+    size = fft.next_fast_len((max(max(p.shape) for p in pics) + 1) // 2, real=True); F = []; found = {n: [] for n in names}  # half resolution is enough and four times faster
+    for p in pics:
+        s = p[::2, ::2].astype(np.float32); s = ndi.gaussian_filter(s, 1) - ndi.gaussian_filter(s, 10); q = np.zeros((size, size), np.float32); q[:s.shape[0], :s.shape[1]] = s
+        F.append(fft.rfft2(q, workers=-1))
+    for i in range(len(names)):
+        for j in range(i):
+            c = fft.irfft2(F[i] * F[j].conj(), (size, size), workers=-1)
+            near = cKDTree(at[i]); best = 0
+            for move in ((a, b) for a in (0, size) for b in (0, size)):  # a shift and its wrap-around look the same
+                there = at[j] + 2 * (np.unravel_index(c.argmax(), c.shape) - np.array(move)); inside = (there >= 0).all(1) & (there < pics[i].shape).all(1)
+                n = int((near.query(there[inside])[0] < 6).sum()) if inside.any() else 0
+                if n > .4 * inside.sum(): best = max(best, n)
+            if best >= 20:
+                for a, b in ((i, j), (j, i)): found[names[a]].append(f'{names[b]} ({100 * best / len(at[a]):.0f}% of the axons)')
+    return {n: '; '.join(v) for n, v in found.items()}
+
+
 def test():
     # same fibres in white space, with a grey collar, in grey tissue and packed: the g-ratio must not depend on that
     U, H = 4, 200; yy, xx = (np.mgrid[:H * U, :H * U] + .5) / U; Y, X = np.mgrid[:H, :H] + .5
@@ -414,6 +456,11 @@ def test():
     q = np.hypot(Y - 60, X - 60); half = np.where(q < 20, 62., 230.); half[q < 13] = 205; half = ndi.gaussian_filter(half, 1)
     a, f, *_ = edges(half, ((q < 12) & (X < 60)).astype(int))
     assert abs(np.sqrt((a > 0).sum() / (f > 0).sum()) - .65) < .03, 'half-filled axon'
+    # an axon with a thin dim end, and a grey crescent of cytoplasm that is not axon
+    q = np.hypot(Y - 45, X - 60); end = (abs(X - 60) < 1.8) & (Y > 45) & (Y < 72); long = np.full((120, 120), 230.)
+    long[draw.polygon2mask((120, 120), [(28, 60), (45, 38), (84, 54), (84, 66), (45, 82)])] = 62; long[(q < 13) & (Y < 45)] = 110; long[end] = 165; long[q < 9] = 205
+    a, *_ = edges(np.clip(ndi.gaussian_filter(long, 1), 0, 255), (q < 9).astype(int))
+    assert a[68, 60] and not a[33, 60] and .85 < (a > 0).sum() / ((q < 9) | end).sum() < 1.15, ('thin end', (a > 0).sum() / ((q < 9) | end).sum())
     # 60 axons, a dark fold, 4 more axons: only the first group is the bundle
     grid = np.zeros((300, 420), int)
     for i, (y, x) in enumerate([(y, x) for y in range(20, 300, 50) for x in range(15, 260, 25)] + [(y, 390) for y in range(60, 260, 50)], 1):
@@ -424,6 +471,17 @@ def test():
         z = os.path.join(t, 'a.zip'); write_rois(z, small, {1, 2, 3})
         back = read_rois(z, small.shape)
     assert agreement(small, back) == (3, 3, 0) and abs((back > 0).sum() / (small > 0).sum() - 1) < .02
+    # two pictures of one area, 60 and 40 px apart, and one from elsewhere
+    with tempfile.TemporaryDirectory() as t:
+        rng = np.random.default_rng(0); fields = [np.full((600, 600), 230.), np.full((600, 600), 230.)]; spots = [[], []]
+        for k in (0, 1):
+            for p in rng.integers(15, 585, (3000, 2)):
+                if all(np.hypot(*(p - q)) > 27 for q in spots[k]):
+                    r = rng.integers(5, 9); fields[k][draw.disk(p, r + 4, shape=(600, 600))] = 62; fields[k][draw.disk(p, r, shape=(600, 600))] = 205; spots[k].append(p)
+        for n, k, y, x in (('a', 0, 0, 0), ('b', 0, 60, 40), ('c', 1, 0, 0)):
+            os.makedirs(os.path.join(t, n)); io.imsave(os.path.join(t, n, n + '.png'), (fields[k][y:y + 400, x:x + 400] + rng.normal(0, 5, (400, 400))).clip(0, 255).astype(np.uint8), check_contrast=False)
+            with open(os.path.join(t, n, n + '_fibres.csv'), 'w') as h: h.write('y,x\n' + ''.join(f'{a - y},{b - x}\n' for a, b in spots[k] if 0 <= a - y < 400 and 0 <= b - x < 400))
+        o = overlaps(['a', 'b', 'c'], t); assert o['a'].startswith('b (') and o['b'].startswith('a (') and not o['c'], ('overlap', o)
     flat = np.random.default_rng(0).normal(135, 15, (200, 200)).clip(90, 180); flat[0, :2] = 0, 255; full = np.linspace(0, 255, 40000).reshape(200, 200)
     assert np.ptp(np.percentile(to8(flat.astype(np.uint8)), (1, 99))) > 200 and np.array_equal(to8(full.astype(np.uint8)), full.astype(np.uint8))
     print('self-check ok: g-ratios within 0.03 of the known values in 4 kinds of tissue, ROI files read back correctly')
@@ -479,6 +537,10 @@ def main():
             print(f"{n}: {r['axons']} axons ({r['check']} to check), median g-ratio {r['median_g']}" + (f"; {r['automatic_vs_you']}" if r['automatic_vs_you'] else '') + (f"  <-- {r['warning']}" if r['warning'] else ''), flush=True)
         except Exception as e: failed.append(f'{n}: {e}')
     if rows:
+        same = overlaps([r['image'] for r in rows], res)
+        for r in rows:
+            r['shares_fibres_with'] = same[r['image']]
+            if same[r['image']]: print(f"SAME AREA: {r['image']} shares fibres with {same[r['image']]}. Do not count them as separate samples")
         with open(os.path.join(res, 'summary.csv'), 'w', newline='') as h:
             w = csv.DictWriter(h, rows[0]); w.writeheader(); w.writerows(rows)
         print('saved results/summary.csv')

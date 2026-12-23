@@ -47,7 +47,7 @@ flowchart LR
 
 - **Count.** Axons per image and per square millimetre, with false axons removed.
 - **G-ratio.** For every fibre and per axon size, because genotypes should only be compared at the same axon size.
-- **Warnings.** Blurry, overexposed, washed-out and duplicate images are found before they reach your results.
+- **Warnings.** Blurry, overexposed, washed-out and duplicate images, and images that show the same fibres, are found before they reach your results.
 - **Blinded review.** The images appear under codes in random order, and every decision is saved with your initials and the time.
 - **An error you can report.** The random sample shows how far the script is off in each nerve, and the report corrects for it.
 
@@ -158,8 +158,14 @@ under codes such as Nerve 07, and each one has about 10 pages.
 | Pages | What you see | What you do |
 |---|---|---|
 | **Lines** | 24 random fibres per page, 40 for each of three axon sizes | tap a fibre whose lines miss the edge, fix it, then approve the page |
-| **Doubtful axons** | axons that only one of the two AxonDeepSeg models found | yellow is counted and red is not, tap to switch |
+| **Doubtful axons** | axons that only one of the two AxonDeepSeg models found | yellow is counted and red is not, tap one to look closer and choose **Count** or **Not an axon** |
 | **Missed axons** | 3 random squares of the nerve | tap an axon that has no lines to add it |
+
+Every small picture opens large when you tap it or pinch on it, at its real place in the nerve. From there you can zoom out as far as you like,
+**Whole nerve** jumps to the full picture with a circle around the axon, and Esc brings you back to the page. On the doubtful pages you can
+also point at an axon and press C to switch it without opening it.
+
+A mark inside a fibre that is already counted, or on its line, is refused, and that fibre opens instead so that you can fix its line.
 
 Only the wrong ones need a click. When every page is approved you see a short summary, and the next nerve opens after you press
 **Approve nerve**. You can stop whenever you like with Ctrl+C in Terminal, and the same command carries on where you were.
@@ -175,8 +181,7 @@ you press. Press in the middle of the axon to slide the whole inner line. When y
 To redraw a line, press **Draw**. Start on the line, draw the right edge and end on the same line, and only that stretch is replaced. Draw a
 full loop to replace the whole line. A drawn line is never moved to an edge, and the page goes back to dragging afterwards.
 
-Where the script was unsure it
-also offers a second outline as a dashed white line, and Tab switches to it.
+Where the script was unsure it also offers a second outline as a dashed white line, and Tab switches to it.
 
 | Button | Key | What it does |
 |---|---|---|
@@ -188,7 +193,8 @@ also offers a second outline as a dashed white line, and Tab switches to it.
 | Undo | Z | take back the last step |
 | Hide lines | H | hide the lines while you hold the key |
 | Back | Esc | leave without saving |
-| Whole nerve | W | see the whole nerve, zoom in and tap any axon |
+| Count or not | C | switch the doubtful axon under the pointer |
+| Whole nerve | W | see the whole nerve, zoom in and tap any axon. With a fibre open, show where it lies |
 | Approve nerve | Enter | finish this nerve and open the next one |
 | Arrows | left, right | previous or next page |
 | Zoom | + and -, pinch, 0 | zoom in, zoom out, fit |
@@ -211,6 +217,8 @@ This shows the real file names, so do it last. The most useful columns of `revie
 | `estimated_axons` | the reviewed count, with what you found in the 3 squares carried over to the whole nerve |
 | `script_error_...` | how far the script's g-ratio is off in the random sample, as script minus person |
 | `corrected_median_g_...` | the script's median g-ratio with that error taken away |
+| `pages_too_fast` | pages approved in under half a second per fibre. If that is more than a quarter of them, `note` tells you not to use `script_error` |
+| `shares_fibres_with` | other images that show the same fibres |
 
 ## Optional, blind tracing
 
@@ -280,6 +288,7 @@ Do not measure the g-ratio from the `seg` pictures. They still contain false axo
 | `corrected_by_you`, `automatic_vs_you` | filled in when you corrected the axons in Fiji |
 | `pixel_um` | pixel size that was used |
 | `version` | version that measured the image |
+| `shares_fibres_with` | other images that show the same fibres, and the share of this image's axons that are in them |
 
 </details>
 
@@ -315,7 +324,9 @@ Do not measure the g-ratio from the `seg` pictures. They still contain false axo
 | `script_error_...` | mean of script minus person in the sample |
 | `corrected_median_g_...` | automatic median with that error taken away |
 | `checked_median_g_...` | median of the checked sample alone |
-| `note` | says when an image was measured again after the review |
+| `median_seconds_per_page`, `pages_too_fast` | time spent on the pages. Pauses count as 10 minutes at most, and a square needs at least 3 seconds |
+| `note` | says when an image was measured again after the review, or was reviewed too fast |
+| `shares_fibres_with` | the same as in `summary.csv` |
 
 </details>
 
@@ -341,7 +352,8 @@ Do not measure the g-ratio from the `seg` pictures. They still contain false axo
 3. **Clean up.** Objects under 0.7 um are dropped, and so are objects without a myelin ring around at least 70% of their edge. Axons of 2 um
    and more with thin myelin are kept when the image itself shows a dark ring around at least three quarters of them.
 4. **Fill half-filled axons.** Where the model marked only part of an axon, the bright inside is followed up to the myelin.
-5. **Place the inner edge** halfway between the brightness of the axon and that of the myelin.
+5. **Place the inner edge** halfway between the brightness of the axon and that of the myelin. A thin end is dimmer than the rest of the axon,
+   so it is judged against its own surroundings and followed when it is narrow, points away from the axon and is dark all round.
 6. **Place the outer edge.** Rays run outward from the axon to the first real step from dark to light. Fibres that touch are separated along
    the lighter seam between them.
 7. **Follow corners, tails and folds.** Fibres are often not round, so dark myelin that the rays missed is added when it is joined to the
@@ -349,6 +361,8 @@ Do not measure the g-ratio from the `seg` pictures. They still contain false axo
 8. **Find the nerve.** The nerve is the area where axons are dense. Patches holding under 10% of the axons are left out.
 9. **Judge the focus** of every axon from how sharp its inner edge and that of its neighbours is.
 10. **Measure.** The g-ratio is the square root of the axon area divided by the fibre area, which equals the ratio of the two diameters.
+11. **Compare the images with each other.** Two images share an area when one can be shifted so that at least 20 axons, and more than 40% of
+    those in the shared part, fall on each other. A picture that was rotated, mirrored or taken at another zoom is not recognised.
 
 A second AxonDeepSeg model, `model_seg_generalist_BF_light`, runs on every image as well. It never changes a measurement. It only points out
 axons that the two models disagree about, so that a person can decide.
@@ -387,6 +401,11 @@ were more than 10% too small, and none were more than 10% too big.
 **The snap in the review page** was tested on real nerves by pulling part of a correct line 1 pixel away. The area came back to within 2%, against
 1 to 4% without the snap. From 2 pixels away it came back to within 4%, because the snap only reaches 1 pixel.
 
+**Thin ends of axons** were tuned on three fibres that a person had fixed, so those are not an independent test. Two of the three now come
+closer to the hand-drawn axon, and the third has an end that is too faint. On six real images 2 to 6% of the axons became longer and the median
+g-ratio of all axons moved by 0.002 at most. The same fibres photographed twice agreed as well as before in one pair of images and very
+slightly less in the other (standard deviation 0.039 instead of 0.038). In a random sample of 42 of them most were real ends and some were small faint stubs.
+
 What is still missing is a comparison with blind hand tracing on animals that were not used to develop AxonProof.
 
 ## Limits
@@ -416,7 +435,7 @@ What is still missing is a comparison with blind hand tracing on animals that we
 
 A sentence for the methods section could read
 
-> Axons were counted and g-ratios measured with AxonProof (version 1.5), which builds on AxonDeepSeg. A reviewer blinded to genotype checked
+> Axons were counted and g-ratios measured with AxonProof (version 1.6), which builds on AxonDeepSeg. A reviewer blinded to genotype checked
 > a random sample of 120 fibres, all axons on which two models disagreed, and three random fields per nerve.
 
 ## Reproducing a result
@@ -436,6 +455,7 @@ A sentence for the methods section could read
 | `Run this first: bash setup.sh` | The software is not installed yet, or the folder was moved |
 | `CoreML conversion failed ... Falling back to PyTorch` | Harmless. AxonDeepSeg tries a faster mode and then uses the normal one |
 | `same picture as NAME` | The same image is in the folder twice. Remove one of them |
+| `SAME AREA` | Two images show the same fibres. Keep one of them, or treat them as one area of one animal |
 | `NOT DONE` with a pixel size message | The file does not contain its pixel size. Add `--pixel` and the size in um |
 | `Measured with an older version` | Type `bash run.sh` again before the review |
 | `EXAMPLE DIFFERS` | Your computer gives other numbers. Please open an issue with the full text |

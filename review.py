@@ -18,7 +18,8 @@ SIZES, TILE = ((0, 2), (2, 4), (4, 99)), 205  # um classes; review square in px 
 PER_SIZE, PAGE, SQUARES = 40, 24, 3  # fibres to check per class, pictures per page, squares per nerve; the same for every nerve
 FIELDS = ['time', 'reviewer', 'version', 'measurement', 'nerve', 'action', 'target', 'x', 'y', 'inner', 'outer']
 ACTIONS = {'remove', 'keep', 'bad_outline', 'good_outline', 'add', 'unadd', 'lines', 'script_lines', 'approve_page', 'reopen_page',
-           'approve_nerve', 'reopen_nerve', 'trace', 'skip_trace'}
+           'approve_nerve', 'reopen_nerve', 'open_page', 'trace', 'skip_trace'}
+FAST, BREAK = .5, 600  # under half a second per fibre is not a check; a longer pause than 10 minutes was a break
 SKIP = {'blurry', 'cut or folded', 'not a fibre'}
 
 
@@ -42,6 +43,11 @@ def area(c): c = np.asarray(c, float); return abs(np.dot(c[:, 0], np.roll(c[:, 1
 def g_of(inner, outer, shape):
     """g-ratio of two outlines, counted in pixels like the pipeline does."""
     m = [draw.polygon2mask(shape, np.asarray(c, float)[:, ::-1] - .5).sum() for c in (inner, outer)]; return float(np.sqrt(m[0] / max(m[1], 1)))
+
+
+def on_fibre(c, x, y):
+    """True if a mark lies in a fibre or on its line. The centre of a missed axon is never that close to a neighbour."""
+    c = np.asarray(c, float); return bool(measure.points_in_poly([[x, y]], c)[0]) or np.hypot(*(c - [x, y]).T).min() < 2.5
 
 
 class Nerve:
@@ -131,6 +137,16 @@ class Study:
             elif a in ('approve_nerve', 'reopen_nerve'): s['approved'] = a == 'approve_nerve'
         return s
 
+    def seconds(self, code):
+        """Time spent on each page, from opening it to the next page. Pages approved before AxonProof 1.6 have no time."""
+        n, spent, page, since = self.nerves[code], {}, None, None
+        for e in self.log:
+            if e['action'] not in ('open_page', 'approve_page', 'approve_nerve'): continue
+            now = datetime.datetime.fromisoformat(e['time'])
+            if page is not None: spent[page] = spent.get(page, 0) + min((now - since).total_seconds(), BREAK)
+            page = int(e['target']) if e['action'] == 'open_page' and e['nerve'] == code and e['measurement'] == n.id else None; since = now
+        return spent
+
     def traces(self):
         return {e['target']: e for e in self.log if e['action'] in ('trace', 'skip_trace') and e['target'] in self.targets}
 
@@ -139,12 +155,14 @@ class Study:
         if a not in ACTIONS or code not in self.nerves: raise ValueError('unknown action or nerve')
         n = self.nerves[code]
         if a in ('remove', 'keep', 'bad_outline', 'good_outline', 'lines', 'script_lines') and t not in n.rows: raise ValueError('unknown axon')
-        if a in ('approve_page', 'reopen_page') and not (t.isdigit() and int(t) < len(n.pages)): raise ValueError('unknown page')
+        if a in ('approve_page', 'reopen_page', 'open_page') and not (t.isdigit() and int(t) < len(n.pages)): raise ValueError('unknown page')
         if a == 'approve_nerve' and len(self.state(code)['done']) < len(n.pages): raise ValueError('Some pages of this nerve are not approved yet')
         if a in ('add', 'unadd') and not (t in n.theirs or re.fullmatch(r'n\d{1,6}', t)): raise ValueError('unknown mark')
         if a == 'add':
             x, y = float(d['x']), float(d['y'])
             if not (0 <= x < n.w and 0 <= y < n.h and n.region[int(y), int(x)]): raise ValueError('That is outside the nerve edge, so it does not count')
+            s = self.state(code)
+            if any(q['id'] in n.rows and q['id'] not in s['removed'] and np.hypot(q['x'] - x, q['y'] - y) < 150 and on_fibre(s['lines'].get(q['id'], q)['outer'], x, y) for q in self.outlines(code)['axons']): raise ValueError('That belongs to a fibre that is already counted')
             e.update(x=round(x, 2), y=round(y, 2))
         if a in ('trace', 'skip_trace') and (t not in self.targets or self.targets[t][0] != code): raise ValueError('unknown fibre')
         if a == 'skip_trace':
@@ -211,7 +229,7 @@ def serve(study, port=0):
 
 
 # ---------------------------------------------------------------- report
-def summarise(n, st, who, stale):
+def summarise(n, st, who, stale, spent):
     """One nerve before and after the review. The random sample says how far off the script is; other fixes are only listed."""
     script, polys = len(n.rows), n.polygons(); gone, bad, fixed = st['removed'], st['bad'], st['lines']; done = st['approved']
     change = {i: g_of(polys[i]['inner'], polys[i]['outer'], (n.h, n.w)) - g_of(l['inner'], l['outer'], (n.h, n.w)) for i, l in fixed.items()}  # script minus person
@@ -233,7 +251,9 @@ def summarise(n, st, who, stale):
         own = [float(n.rows[i]['g_ratio']) - change.get(i, 0.) for i in sample if i not in bad and lo <= diam(i) < hi]; show = done and g and err
         out.update({f'script_median_g_{k}um': round(float(np.median(g)), 3) if g else '', f'script_error_{k}um': round(float(np.mean(err)), 3) if show else '',
                     f'corrected_median_g_{k}um': round(float(np.median(g) - np.mean(err)), 3) if show else '', f'checked_median_g_{k}um': round(float(np.median(own)), 3) if done and own else ''})
-    out.update(note='measured again since the review, check it again' if stale and not done else '', version=VERSION)
+    time = [(spent[i], FAST * len(p.get('items', '1' * 6))) for i, p in enumerate(n.pages) if i in st['done'] and i in spent]; fast = sum(t < least for t, least in time)  # a square needs at least 3 s
+    note = 'measured again since the review, check it again' if stale and not done else 'reviewed too fast, do not use script_error' if fast > .25 * len(time) else ''
+    out.update(median_seconds_per_page=round(float(np.median([t for t, _ in time]))) if time else '', pages_too_fast=fast if time else '', note=note, version=VERSION)
     if done: approved(n, st, who, polys, change)
     return out
 
@@ -256,13 +276,13 @@ def approved(n, st, who, polys, change):
 def report():
     files = sorted(f[10:-4] for f in os.listdir(OUT) if re.fullmatch(r'decisions_\w+\.csv', f)) if os.path.isdir(OUT) else []
     if not files: sys.exit('No decisions yet. Start with bash review.sh')
-    counts, traced = [], []
+    counts, traced = [], []; same = {r['image']: r.get('shares_fibres_with', '') for r in rows_of(os.path.join(RES, 'summary.csv'))}
     for who in files:
         s = Study(who)
         for code, n in sorted(s.nerves.items(), key=lambda v: v[1].name):
-            st = s.state(code); stale = any(e['nerve'] == code and e['measurement'] != n.id and 'trace' not in e['action'] for e in s.log)
+            st = s.state(code); stale = any(e['nerve'] == code and e['measurement'] != n.id and 'trace' not in e['action'] and e['action'] != 'open_page' for e in s.log)
             if not st['done'] and not stale: continue
-            counts.append(summarise(n, st, who, stale))
+            counts.append(dict(summarise(n, st, who, stale, s.seconds(code)), shares_fibres_with=same[n.name]))
         for t, e in s.traces().items():
             code, x, y = s.targets[t]; n = s.nerves[code]; base = dict(image=n.name, nerve=code, reviewer=who, fibre=t.split('/')[1])
             if e['action'] == 'skip_trace': traced.append(dict(base, hand_axon_um='', auto_axon_um='', hand_g='', auto_g='', difference='', note='skipped, ' + e['inner'])); continue
@@ -276,7 +296,8 @@ def report():
         for r in counts:
             print(f"{r['image']} ({r['reviewer']}): " + (f"{r['script_axons']} axons by the script, {r['reviewed_axons']} after your check, about {r['estimated_axons']} in the whole nerve; "
                   f"{r['lines_fixed']} of {r['fibres_checked']} fibres fixed, g-ratio of the script off by {r['script_error_under2um']} / {r['script_error_2to4um']} / {r['script_error_over4um']}"
-                  if r['approved'] == 'yes' else f"not finished, {r['pages_done']} of {r['pages']} pages"))
+                  if r['approved'] == 'yes' else f"not finished, {r['pages_done']} of {r['pages']} pages") + (f"  <-- {r['note']}" if r['note'] else ''))
+            if r['shares_fibres_with']: print(f"    SAME AREA as {r['shares_fibres_with']}, do not count them as separate samples")
     if traced:
         write(os.path.join(OUT, 'traced_fibres.csv'), traced); print('saved review/traced_fibres.csv')
         for key in sorted({(r['image'], r['reviewer']) for r in traced}):
@@ -324,19 +345,21 @@ def test():
         ids = [i for p in view['pages'] if p['kind'] == 'lines' for i in p['items']]; one, two, three = ids[:3]; assert len(ids) == 40 and any('other' in q for q in view['axons'])
         at = lambda i: next((q['x'], q['y']) for q in view['axons'] if q['id'] == i)
         assert [act('remove', '7'), act('remove', '8'), act('keep', '8'), act('bad_outline', two), act('add', 'm0', x=50, y=50), act('add', 'n1', x=90, y=50), act('unadd', 'n1')] == [200] * 7
+        assert [act('add', 'n3', x=70, y=70), act('add', 'n3', x=84, y=70)] == [400] * 2, 'a counted fibre must not be counted twice'
         assert act('lines', one, inner=circle(*at(one), 6), outer=circle(*at(one), 15)) == 200 and act('lines', three, inner=circle(*at(three), 6), outer=circle(*at(three), 9)) == 200 and act('script_lines', three) == 200
         assert [act('add', 'n2', x=2, y=2), act('remove', '999'), act('delete_all', '1'), act('approve_page', '99'), act('approve_nerve', ''), act('add', 'm9', x=50, y=50),
                 act('lines', one, inner=circle(*at(one), 12), outer=circle(*at(one), 6)), act('lines', one, inner=circle(9, 9, 3), outer=circle(9, 9, 6))] == [400] * 8
         assert call('/save', dict(nerve='Nerve 01', action='remove', target='4'), Host='evil.example')[0] == 403
         assert call('/save', dict(nerve='Nerve 01', action='remove', target='4'), **{'Content-Type': 'text/plain'})[0] == 403
         assert call('/../nerve.py')[0] == 404
-        for k in range(len(kinds)): assert act('approve_page', str(k)) == 200
+        for k in range(len(kinds)): assert act('open_page', str(k)) == 200 and act('approve_page', str(k)) == 200
         assert act('approve_nerve', '') == 200; t = json.loads(call('/overview')[1])['fibres'][0]
         assert act('trace', t['target'], inner=circle(t['x'], t['y'], 12), outer=circle(t['x'], t['y'], 6)) == 400 and act('trace', t['target'], inner=circle(t['x'], t['y'], 6), outer=circle(t['x'], t['y'], 12)) == 200
         srv.shutdown(); srv.server_close()
         again = Study('AB').state('Nerve 01'); assert again['removed'] == {'7'} and again['bad'] == {two} and list(again['added']) == ['m0'] and list(again['lines']) == [one] and again['approved'], 'decisions survive a restart'
         with contextlib.redirect_stdout(text.StringIO()): c, tr = report()
         c = c[0]; assert (c['script_axons'], c['reviewed_axons'], c['lines_fixed'], c['left_out']) == (49, 49, 1, 1) and abs(tr[0]['hand_g'] - .5) < .01 and abs(tr[0]['difference']) < .01
+        assert c['pages_too_fast'] == len(kinds) and 'too fast' in c['note'], 'pages approved within a second'
         n = 40 - (two in ids) - ('7' in ids); assert abs(c['script_error_2to4um'] - .1 / n) < .001, ('one of the fibres is .5 by the script and .4 by hand', c['script_error_2to4um'])
         done = {r['id']: r for r in rows_of(os.path.join(OUT, 'approved', 'secret_WT', 'secret_WT_AB_fibres.csv'))}; assert abs(float(done[one]['g_ratio']) - .4) < .01 and done[one]['lines'] == 'person' and '7' not in done and len(done) == 49
         rows[0]['g_ratio'] = .6; write(f + '_fibres.csv', rows); assert not Study('AB').state('Nerve 01')['removed'], 'old decisions must not count for a new measurement'

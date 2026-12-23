@@ -9,6 +9,7 @@ Agree on these before anyone opens the images, and do not change them during a s
 - **Fix the lines** if you can see at normal size that a line misses the real edge. Do not polish lines that are already right.
 - **Reject the lines** only if the edge cannot be seen. The axon stays in the count and leaves the g-ratio.
 - Never decide by how thick the myelin is or by what you think the genotype is.
+- Take the time to look at every fibre. The report marks nerves that were approved too fast.
 - Finish every page of every nerve, in the same way. Do not stop early for some nerves.
 
 ## Tracing a fibre
