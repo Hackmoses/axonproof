@@ -13,7 +13,7 @@ from scipy import fft, ndimage as ndi
 from scipy.spatial import cKDTree
 from skimage import draw, filters, io, measure, morphology, segmentation
 
-VERSION = '1.6'  # raise it whenever a measurement rule changes; do not mix versions in one study
+VERSION = '1.7'  # raise it whenever a measurement rule changes; do not mix versions in one study
 HERE = os.path.dirname(os.path.abspath(__file__))
 # AxonDeepSeg models, release r20240416: name, folder, sha256. The first one is measured, the second only points out doubtful axons.
 MODELS = (('generalist', 'model_seg_generalist_light', 'bb5ca46db6727b90a31054b747be04aac6c69cae1efd0a308ff45c093d211ebb'),
@@ -173,7 +173,7 @@ def edges(img, lab, keep_axons=False):
     seam = np.clip(filters.sato(hidden, sigmas=[1, 1.5], black_ridges=False) / 6, 0, 1)
     dist = ndi.distance_transform_edt(inner == 0)
     terr = segmentation.watershed(dist + 12 * seam, inner, mask=dist < reach)
-    unclear = set(); outer = np.zeros_like(inner); other = np.zeros_like(inner); steps = np.arange(0, reach, .25)
+    unclear, rays = {}, {}; outer = np.zeros_like(inner); other = np.zeros_like(inner); steps = np.arange(0, reach, .25)
     for i, sl in enumerate(ndi.find_objects(terr), 1):
         if sl is None or not (inner[sl] == i).any(): continue
         b = tuple(slice(max(q.start - 1, 0), q.stop + 1) for q in sl); corner = [b[0].start, b[1].start]
@@ -200,13 +200,48 @@ def edges(img, lab, keep_axons=False):
         D = ndi.median_filter(D, 9, mode='wrap')
         o = ax.copy(); q = np.argwhere(T & ~ax)
         if len(q):
-            far, k = cKDTree(c).query(q + corner); o[tuple(q[far <= D[k]].T)] = True
+            far, k_near = cKDTree(c).query(q + corner); o[tuple(q[far <= D[k_near]].T)] = True
         o = ndi.binary_opening(o, structure=morphology.disk(1)) | ax
         ol = measure.label(o, connectivity=1); o = ndi.binary_fill_holes(ol == ol[ax][0]) & T
         dim = (fine[b] < min(dark[i] + .19 * C, usual)) & (fine[b] > dark[i] - .15 * C)  # as dark as myelin: not cytoplasm, not a black fold
-        o, vague, alt = complete(o, T, dim, fine[b] < dark[i] + .5 * C); outer[b][o] = i; other[b][alt] = i
-        if vague: unclear.add(i)
+        o, vague, alt = complete(o, T, dim, fine[b] < dark[i] + .5 * C)
+        grey = T & (fine[b] < dark[i] + .8 * C)  # not white tissue
+        o |= ndi.binary_closing(np.pad(o, 4), structure=morphology.disk(3))[4:-4, 4:-4] & grey  # a pale dot or a crack at the rim
+        gap = ndi.binary_fill_holes(o) & grey & ~o
+        if gap.sum() < .15 * o.sum(): o |= gap  # a small pocket in the myelin, not the inside of a curled fibre
+        outer[b][o] = i; other[b][alt] = i
+        if vague: unclear[i] = 'unclear edge'
+        if len(q): rays[i] = c, p, D, iy, ix, q + corner, far, k_near
+    for i, (c, p, D, iy, ix, q, far, k) in rays.items():  # after every fibre has its place, or a neighbour looks like a second ring
+        D2, share = second_ring(p, D, np.isin(outer[iy, ix], (0, i)) & (inner[iy, ix] == 0), dark[i], core[i] - dark[i])
+        if share < .45: continue
+        b = tuple(slice(max(v - 2, 0), w + 3) for v, w in zip(q.min(0), q.max(0))); o = outer[b] == i; u = o.copy()
+        u[tuple((q[far <= D2[k]] - [v.start for v in b]).T)] = True
+        u = ndi.binary_opening(u, structure=morphology.disk(2)) | o; ul = measure.label(u, connectivity=1)
+        u = ndi.binary_fill_holes(ul == ul[o][0]) & np.isin(outer[b], (0, i)) & ((inner[b] == 0) | (inner[b] == i))
+        if not 1.15 < u.sum() / o.sum() < 4 or measure.regionprops(u.astype(np.uint8))[0].solidity < .85: continue
+        unclear[i] = 'split myelin'; big = share >= .7  # sure enough to move the line; a person confirms it either way
+        other[other == i] = 0; other[b][o if big else u] = i
+        if big: outer[b][u] = i
     return inner, outer, unclear, other
+
+
+def second_ring(p, D, free, dark, C):
+    """Myelin can split, with a grey or pale gap between its layers. Follow each ray from the axon (brightness p) past the first edge D:
+    does it get dark again and then light, before it meets another fibre? Returns the outer end of that second ring per ray, and the
+    share of the way round where there is one, counting the sides where both rings lie against each other."""
+    n = len(p); far = np.full(n, np.nan)
+    for k in range(n):
+        a = int(D[k] * 4); stop = np.where(~free[k, a:])[0]; q = p[k, a:a + (stop[0] if len(stop) else p.shape[1])]
+        if len(q) < 8: continue
+        top = np.maximum.accumulate(q); back = np.where((q < dark + .3 * C) & (q < top - .12 * C) & (top < dark + C))[0]  # white space is outside the fibre
+        if not len(back) or back[0] > 48: continue  # a gap of 12 px, about 2.6 um, at most
+        rest = q[back[0]:]; low = rest[:16].argmin(); up = np.where(rest[low:] > rest[low] + .5 * max(rest[low:low + 16].max() - rest[low], .1 * C))[0]
+        if len(up): far[k] = D[k] + (back[0] + low + up[0]) / 4
+    i = np.where(~np.isnan(far))[0]
+    if len(i) < .3 * n: return D, 0
+    full = np.interp(np.arange(n), np.r_[i - n, i, i + n], np.tile(far[i], 3))
+    return ndi.median_filter(np.maximum(full, D), 9, mode='wrap'), (~np.isnan(far) | (D > full - 3)).mean()
 
 
 def complete(o, T, dim, half):
@@ -275,7 +310,7 @@ def sharpness(img, inner, outer):
     return dict(zip(ids, np.median(np.array(v)[near], axis=1)))
 
 
-def measure_fibres(img, inner, outer, region, px, focus={}, unclear=()):
+def measure_fibres(img, inner, outer, region, px, focus={}, unclear={}):
     frame = np.pad(np.zeros(np.array(img.shape) - 2, bool), 1, constant_values=True)
     fa = np.bincount(outer.ravel(), minlength=inner.max() + 1)
     beyond = np.bincount(outer[~region], minlength=inner.max() + 1) > .25 * fa  # outline runs into a fold or the sheath
@@ -286,7 +321,7 @@ def measure_fibres(img, inner, outer, region, px, focus={}, unclear=()):
     for p in props:
         d, D = p.equivalent_diameter_area * px, 2 * np.sqrt(fa[p.label] / np.pi) * px
         why = [w for w, hit in (('odd shape', p.solidity < .8), ('grey core', p.intensity_mean < .75 * bright),
-                                ('odd g-ratio', not .25 < d / D < .92), ('unclear edge', p.label in unclear)) if hit]
+                                ('odd g-ratio', not .25 < d / D < .92), (unclear.get(p.label), p.label in unclear)) if hit]
         # shortcut: .24 separates 6 sharp images from 1 blurry one so far, revisit with more images
         status = 'cut by edge' if p.label in cut else 'blurry' if focus.get(p.label, 1) < .24 else 'check' if why else 'normal'
         rows.append(dict(id=p.label, x=round(p.centroid[1]), y=round(p.centroid[0]), status=status, why='; '.join(why),
@@ -392,7 +427,7 @@ def process(name, folder, px):
                                       ('OVEREXPOSED, do not use the g-ratio', white > .2),
                                       ('many odd axons', c['check'] > .25 * len(rows))) if hit)
     stat = lambda k, v: round(float(k(v)), 3) if len(v) else ''
-    return dict(image=name, axons=len(rows), normal=c['normal'], check=c['check'], cut_by_edge=c['cut by edge'],
+    return dict(image=name, axons=len(rows), normal=c['normal'], check=c['check'], cut_by_edge=c['cut by edge'], split_myelin=sum('split myelin' in r['why'] for r in rows),
                 median_g=stat(np.median, g), mean_g=stat(np.mean, g), sd_g=stat(np.std, g), median_axon_um=stat(np.median, d),
                 **{f'median_g_{k}um': stat(np.median, g[m]) for k, m in size.items()}, **{f'n_{k}um': int(m.sum()) for k, m in size.items()},
                 too_thin_to_measure_well=int((my < .7).sum()),
@@ -452,6 +487,15 @@ def test():
     tri = np.full((120, 120), 230.); tri[fibre | other] = 62; q = np.hypot(Y - 64, X - 60); tri[q < 11] = 205
     _, f, vague, _ = edges(np.clip(ndi.gaussian_filter(tri, 1), 0, 255), (q < 10).astype(int))
     assert .93 < (f > 0).sum() / fibre.sum() < 1.05 and not vague and not f[98, 60], ('corners', (f > 0).sum() / fibre.sum())
+    # split myelin: a dark ring, a grey gap and a second dark ring; the same grey without a second ring is cytoplasm; a pale dot is neither
+    q = np.hypot(Y - 60, X - 60)
+    for ring, want in ((True, 22), (False, 13)):
+        rings = np.full((120, 120), 230.); rings[q < 22] = 62 if ring else 130; rings[q < 18] = 130; rings[q < 13] = 62; rings[q < 8] = 205
+        a, f, vague, o = edges(np.clip(ndi.gaussian_filter(rings, 1), 0, 255), (q < 8).astype(int))
+        assert abs(np.sqrt((f > 0).sum() / np.pi) - want) < 1 and (vague.get(1) == 'split myelin') == ring, ('split myelin', ring, np.sqrt((f > 0).sum() / np.pi), vague)
+    assert abs(np.sqrt(measure.label(np.isin(o, 1)).sum() / np.pi)) < 1, 'no second outline for cytoplasm'
+    dot = np.where(q < 20, 62., 230.); dot[q < 11] = 205; dot[np.hypot(Y - 60, X - 77) < 2] = 190
+    a, f, *_ = edges(np.clip(ndi.gaussian_filter(dot, 1), 0, 255), (q < 11).astype(int)); assert abs((f > 0).sum() / (q < 20).sum() - 1) < .04, ('pale dot', (f > 0).sum() / (q < 20).sum())
     # only half of an axon was filled in
     q = np.hypot(Y - 60, X - 60); half = np.where(q < 20, 62., 230.); half[q < 13] = 205; half = ndi.gaussian_filter(half, 1)
     a, f, *_ = edges(half, ((q < 12) & (X < 60)).astype(int))

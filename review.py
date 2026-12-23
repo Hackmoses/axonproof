@@ -67,7 +67,8 @@ class Nerve:
         boxes = [[x, y, min(TILE, self.w - x), min(TILE, self.h - y)] for y in range(0, self.h, TILE) for x in range(0, self.w, TILE)]
         full = [b for b in boxes if b[2] > TILE / 2 < b[3] and self.region[b[1]:b[1] + b[3], b[0]:b[0] + b[2]].mean() > .6] or boxes
         self.pages = []
-        for kind, ids in (('lines', self.sample), ('doubt', [str(i) for i in self.doubt['ours']] + list(self.theirs))):
+        split = [i for i, r in self.rows.items() if 'split myelin' in r.get('why', '') and r['status'] == 'check' and i not in self.sample]
+        for kind, ids in (('lines', self.sample), ('split', split), ('doubt', [str(i) for i in self.doubt['ours']] + list(self.theirs))):
             ids = sorted(ids, key=size); self.pages += [dict(kind=kind, items=ids[k:k + PAGE]) for k in range(0, len(ids), PAGE)]  # similar sizes together, so they share one scale
         self.pages += [dict(kind='square', box=b) for b in rng.sample(full, min(SQUARES, len(full)))]
 
@@ -235,7 +236,7 @@ def summarise(n, st, who, stale, spent):
     change = {i: g_of(polys[i]['inner'], polys[i]['outer'], (n.h, n.w)) - g_of(l['inner'], l['outer'], (n.h, n.w)) for i, l in fixed.items()}  # script minus person
     normal = {i: r for i, r in n.rows.items() if r['status'] == 'normal'}; diam = lambda i: float(n.rows[i]['axon_diameter_um'])
     out = dict(image=n.name, nerve=n.code, reviewer=who, approved='yes' if done else 'no', pages_done=len(st['done']), pages=len(n.pages),
-               script_axons=script, removed=len(gone), added=len(st['added']), reviewed_axons=script - len(gone) + len(st['added']))
+               split_myelin=sum('split myelin' in r.get('why', '') for r in n.rows.values()), script_axons=script, removed=len(gone), added=len(st['added']), reviewed_axons=script - len(gone) + len(st['added']))
     # axons both models missed, or both got wrong, seen in the random squares and carried over to the whole nerve
     ours = set(map(str, n.doubt['ours'])); base = [[float(r['x']), float(r['y'])] for i, r in n.rows.items() if not (i in gone and i in ours)] + [q for i, q in st['added'].items() if i[0] == 'm']
     true = [[float(r['x']), float(r['y'])] for i, r in n.rows.items() if i not in gone] + list(st['added'].values())

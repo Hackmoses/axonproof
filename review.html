@@ -156,7 +156,7 @@ async function openFibre(i) {
 function go(s) { screen = s; far = false; document.body.dataset.screen = s; hidden = false; $('hide').setAttribute('aria-pressed', false); $('finished').hidden = s !== 'end'; say(''); show() }
 
 // ---- labels
-const WORDS = { lines: ['Lines', 'Tap a fibre whose lines miss the edge, then approve the page'], doubt: ['Doubtful axons', 'Yellow is counted, red is not. Tap one to look closer, or point at it and press C to switch'], square: ['Missed axons', 'Tap an axon without lines to add it. Tap a line to fix or remove it'] }
+const WORDS = { lines: ['Lines', 'Tap a fibre whose lines miss the edge, then approve the page'], split: ['Split myelin', 'Does the myelin end at the yellow or at the dashed line? Tap a fibre to change it, then approve the page'], doubt: ['Doubtful axons', 'Yellow is counted, red is not. Tap one to look closer, or point at it and press C to switch'], square: ['Missed axons', 'Tap an axon without lines to add it. Tap a line to fix or remove it'] }
 function show() {
   const t = screen === 'trace', b = (x, k) => `${x} <kbd>${k}</kbd>`
   $('check').setAttribute('aria-pressed', !t); $('trace').setAttribute('aria-pressed', t); $('modes').hidden = !all.fibres.length; $('skip').value = ''
@@ -169,7 +169,7 @@ function show() {
   } else if (screen === 'edit') {
     $('where').textContent = data.bad.has(one.id) ? 'Rejected lines' : data.lines[one.id] ? 'Fixed by you' : ''
     $('draw').setAttribute('aria-pressed', one.draw)
-    $('hint').textContent = one.draw ? 'Draw from a line back to the same line, or a full loop' : 'Drag a line, or slide the axon from its middle'
+    $('hint').textContent = one.draw ? 'Draw from a line back to the same line, or a full loop' : one.other ? 'Drag a line, or press Tab for the dashed one' : 'Drag a line. Hold Alt for no snap'
     $('other').disabled = !one.other; $('go').innerHTML = b(data.removed.has(one.id) ? 'Count' : 'Approve', 'Space')
   } else if (screen === 'look') {
     $('where').textContent = counted(seen) ? 'Counted' : 'Not counted'; $('hint').textContent = 'Only the second model saw this one. Is it an axon?'; $('go').innerHTML = b('Count', 'Space')
@@ -226,6 +226,7 @@ function drawGrid(b, d) {
     const a = data.axon[t.id], px = 1 / k
     ctx.save(); ctx.setTransform(d, 0, 0, d, 0, 0); ctx.beginPath(); ctx.rect(t.x + gap / 2, t.y + gap / 2, w - gap, h - gap); ctx.clip()
     ctx.setTransform(k * d, 0, 0, k * d, (t.x + w / 2 - a.x * k) * d, (t.y + h / 2 - a.y * k) * d); ctx.drawImage(image, 0, 0)
+    if (!hidden && p.kind === 'split' && a.other) dashed(a.other, px)
     if (!hidden) lines(a, px, true)
     ctx.setTransform(d, 0, 0, d, 0, 0)
     if (hover === t.id) { ctx.strokeStyle = '#ededed'; ctx.lineWidth = 4; ctx.strokeRect(t.x + gap / 2, t.y + gap / 2, w - gap, h - gap) }
@@ -256,10 +257,11 @@ function around(id, x, y, px) {                             // the other fibres,
   if (view.k < 1.5) { ctx.strokeStyle = '#ededed'; ctx.lineWidth = 2 * px; ctx.beginPath(); ctx.arc(x, y, 28 * px, 0, 7); ctx.stroke() }
 }
 function drawLook(px) { if (hidden) return; const a = data.axon[seen]; around(seen, a.x, a.y, px); lines(a, px, true) }
+const dashed = (p, px) => { ctx.strokeStyle = '#ededed'; ctx.setLineDash([5 * px, 5 * px]); ctx.lineWidth = 1.25 * px; trail(p, true); ctx.setLineDash([]) }
 function drawOne(px) {
   if (hidden) return
   around(one.id, ...middle(one.outer), px)
-  if (one.other) { ctx.strokeStyle = '#ededed'; ctx.setLineDash([5 * px, 5 * px]); ctx.lineWidth = 1.25 * px; trail(one.other, true); ctx.setLineDash([]) }
+  if (one.other) dashed(one.other, px)
   ctx.strokeStyle = data.bad.has(one.id) ? OFF : MARK
   for (const part of ['outer', 'inner']) { ctx.lineWidth = 2 * px; trail(one[part], true) }
   const h = grab || !pen && hover?.part && hover
@@ -297,9 +299,9 @@ function fit() {
 }
 
 // ---- dragging a line
-function dense(p) {                                         // points about .7 px apart, so a pull bends the line smoothly
+function dense(p, gap = .7) {                                       // points about .7 px apart, so a pull bends the line smoothly
   const out = []
-  p.forEach(([x, y], i) => { const [u, v] = p[(i + 1) % p.length], n = Math.max(1, Math.round(Math.hypot(u - x, v - y) / .7)); for (let k = 0; k < n; k++) out.push([x + (u - x) * k / n, y + (v - y) * k / n]) })
+  p.forEach(([x, y], i) => { const [u, v] = p[(i + 1) % p.length], n = Math.max(1, Math.round(Math.hypot(u - x, v - y) / gap)); for (let k = 0; k < n; k++) out.push([x + (u - x) * k / n, y + (v - y) * k / n]) })
   return out
 }
 function nearest(p, limit) {
@@ -309,23 +311,19 @@ function nearest(p, limit) {
 }
 const within = (p, line) => line.reduce((c, [x, y], i) => { const [u, v] = line[(i + 1) % line.length]; return (y > p[1]) !== (v > p[1]) && p[0] < (u - x) * (p[1] - y) / (v - y) + x ? !c : c }, false)
 const middle = line => line.reduce(([a, b], [x, y]) => [a + x / line.length, b + y / line.length], [0, 0])
-function target(p) {                                        // what a press here takes: a line, or the whole inner line from the middle of the axon
+function target(p) {
   if (view.k < 1.5) return null                             // too small to fix here, so a drag moves the picture
-  const hit = nearest(p, within(p, one.outer) ? Infinity : 24); if (!hit || one.draw) return hit
-  const [x, y] = middle(one.inner); hit.all = within(p, one.inner) && Math.hypot(x - p[0], y - p[1]) * view.k < hit.d
-  if (hit.all) hit.part = 'inner'
-  return hit
+  return nearest(p, 24)
 }
-function weights({ part, i, all }, pulled = 0) {            // how much each point follows the pull, by its distance along the line
-  const line = grab ? grab.start : one[part], n = line.length; if (all) return Array(n).fill(1)
+function weights({ part, i }, pulled = 0) {            // how much each point follows the pull, by its distance along the line
+  const line = grab ? grab.start : one[part], n = line.length
   const step = line.map(([x, y], j) => { const [u, v] = line[(j + 1) % n]; return Math.hypot(u - x, v - y) }), round = step.reduce((a, b) => a + b, 0)
-  const wide = Math.min(Math.max(34 / view.k, 1.2, .35 * pulled), round / 6), w = Array(n).fill(1)      // the .35 keeps a long pull from ending in a spike
+  const wide = Math.min(Math.max(34 / view.k, 1.2, .7 * pulled), round / 6), w = Array(n).fill(1)       // a longer pull bends a longer part
   for (let k = 1, s = 0; k < n; k++) { s += step[(i + k - 1) % n]; w[(i + k) % n] = Math.exp(-(Math.min(s, round - s) ** 2) / 2 / wide / wide) }
   return w
 }
 function pull(p) {
   const { start, at } = grab, dx = p[0] - at[0], dy = p[1] - at[1]
-  if (!grab.weight && Math.hypot(dx, dy) * view.k < 3) return       // a press is not a pull
   const weight = grab.weight = weights(grab, Math.hypot(dx, dy))
   one[grab.part] = start.map(([x, y], i) => [x + dx * weight[i], y + dy * weight[i]])
 }
@@ -336,14 +334,14 @@ function light(x, y) {                                      // brightness betwee
   const i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, at = (a, b) => pixels.d[4 * (b * pixels.w + a)]
   return (at(i, j) * (1 - u) + at(i + 1, j) * u) * (1 - v) + (at(i, j + 1) * (1 - u) + at(i + 1, j + 1) * u) * v
 }
-function snap() {                                           // the moved part goes to the strongest edge within 1 px
+function snap() {                                           // the moved part goes to the strongest edge within 2.5 px
   const p = one[grab.part], n = p.length, sign = grab.part === 'inner' ? -1 : 1
   let turn = 0; p.forEach(([x, y], i) => { const [u, v] = p[(i + 1) % n]; turn += x * v - u * y })
   const normal = i => { const [a, b] = p[(i + 3) % n], [c, d] = p[(i - 3 + n) % n], l = Math.hypot(a - c, b - d) || 1; return turn > 0 ? [(b - d) / l, (c - a) / l] : [(d - b) / l, (a - c) / l] }
   const shift = p.map(([x, y], i) => {
     if (grab.weight[i] < .05) return 0
     const [a, b] = normal(i); let best = 8, to = 0
-    for (let t = -1; t <= 1; t += .25) { const s = sign * (light(x + a * (t + .75), y + b * (t + .75)) - light(x + a * (t - .75), y + b * (t - .75))) * (1 - .12 * Math.abs(t)); if (s > best) { best = s; to = t } }
+    for (let t = -2.5; t <= 2.5; t += .25) { const s = sign * (light(x + a * (t + .75), y + b * (t + .75)) - light(x + a * (t - .75), y + b * (t - .75))) * (1 - .12 * Math.abs(t)); if (s > best) { best = s; to = t } }
     return to
   })
   const calm = shift.map((_, i) => { const q = []; for (let k = -4; k <= 4; k++) q.push(shift[(i + k + n) % n]); return q.sort((a, b) => a - b)[4] })
@@ -355,13 +353,16 @@ function start(p) {
   grab = { ...hit, at: p, start: one[hit.part] }; return true
 }
 function release(e) {
-  const moved = grab.start !== one[grab.part]
-  if (!moved) one.steps.pop(); else { if (!e.altKey) snap(); one[grab.part] = dense(one[grab.part]); one.changed = true }
+  const p = toImage(e), moved = grab.start !== one[grab.part] && Math.hypot(p[0] - grab.at[0], p[1] - grab.at[1]) * view.k >= 3      // a press is not a pull
+  if (!moved) { one[grab.part] = grab.start; one.steps.pop() } else { if (!e.altKey) snap(); one[grab.part] = dense(one[grab.part]); one.changed = true }
   grab = null; draw()
 }
 const area = p => Math.abs(p.reduce((s, [x, y], i) => { const [u, v] = p[(i + 1) % p.length]; return s + x * v - u * y }, 0)) / 2
 function join(raw) {                                        // a drawn stretch replaces that part of the line it starts on, a loop replaces all of it
-  const p = raw.slice(0, 1); for (const q of raw) if (Math.hypot(q[0] - p[p.length - 1][0], q[1] - p[p.length - 1][1]) >= .5) p.push(q)      // half a pixel, so a shaky hand adds no edge
+  const step = 3 / view.k, close = Math.max(1, Math.round(Math.hypot(raw[0][0] - raw[raw.length - 1][0], raw[0][1] - raw[raw.length - 1][1]) / step))
+  let even = dense(raw, step).slice(0, 1 - close || undefined)      // every 3 pixels on the screen, without the points that would close it
+  for (let k = 0; k < 3; k++) even = even.map((q, i) => i && i < even.length - 1 ? [0, 1].map(j => (even[i - 1][j] + 2 * q[j] + even[i + 1][j]) / 4) : q)      // takes out a shaky hand, not a small axon
+  const p = even.slice(0, 1); for (const q of even) if (Math.hypot(q[0] - p[p.length - 1][0], q[1] - p[p.length - 1][1]) >= .5) p.push(q)
   const a = raw[0], b = raw[raw.length - 1], near = 24 / view.k, first = nearest(a, Infinity), part = first.part, line = one[part]
   const to = line.reduce((m, [x, y], i) => { const d = Math.hypot(x - b[0], y - b[1]); return d < m.d ? { i, d } : m }, { d: Infinity }), joins = first.d < 24 && to.d < near
   let now
