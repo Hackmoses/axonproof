@@ -168,15 +168,22 @@ Only the wrong ones need a click. When every page is approved you see a short su
 
 ![One fibre opened for fixing](docs/fix.png)
 
-Tap a fibre to open it, then drag the inner or the outer line. The line snaps to the nearest edge when you let go, and holding Alt stops
-that where the edge is faint. A longer pull bends a longer part of the line, and zooming in makes the pull finer. Where the script was unsure
-it also offers a second outline as a dashed white line, and Tab switches to it.
+Tap a fibre to open it. Press anywhere on it and pull, and the nearest line bends with you. The stretch that will move is drawn thicker before
+you press. Press in the middle of the axon to slide the whole inner line. When you let go the line settles on an edge if there is one within
+1 pixel, and holding Alt stops that. Zooming in makes every pull finer.
+
+To redraw a line, press **Draw**. Start on the line, draw the right edge and end on the same line, and only that stretch is replaced. Draw a
+full loop to replace the whole line. A drawn line is never moved to an edge, and the page goes back to dragging afterwards.
+
+Where the script was unsure it
+also offers a second outline as a dashed white line, and Tab switches to it.
 
 | Button | Key | What it does |
 |---|---|---|
 | Approve | Space | accept the lines, or the whole page |
 | Reject lines | X | the edge cannot be seen, so the axon stays in the count and leaves the g-ratio |
 | Not an axon | N | remove it from the count |
+| Draw | D | redraw part of a line, or all of it |
 | Other outline | Tab | use the second suggestion |
 | Undo | Z | take back the last step |
 | Hide lines | H | hide the lines while you hold the key |
@@ -186,7 +193,7 @@ it also offers a second outline as a dashed white line, and Tab switches to it.
 | Arrows | left, right | previous or next page |
 | Zoom | + and -, pinch, 0 | zoom in, zoom out, fit |
 
-To move the picture, drag an empty place, use two fingers on a trackpad, or hold Shift and drag.
+To move the picture, drag a place outside the fibre, use two fingers on a trackpad, or hold Shift and drag.
 
 ## Step 3, report
 
@@ -377,8 +384,8 @@ harder.
 **Angular fibres**, drawn with corners, tails and touching neighbours. Of these, 9% of the outlines on white tissue and 2% on grey tissue
 were more than 10% too small, and none were more than 10% too big.
 
-**The snap in the review page** was tested on real nerves by pulling correct lines 2 pixels away. They came back to within 1 to 3% of the
-original area.
+**The snap in the review page** was tested on real nerves by pulling part of a correct line 1 pixel away. The area came back to within 2%, against
+1 to 4% without the snap. From 2 pixels away it came back to within 4%, because the snap only reaches 1 pixel.
 
 What is still missing is a comparison with blind hand tracing on animals that were not used to develop AxonProof.
 
