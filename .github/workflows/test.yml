@@ -15,6 +15,7 @@ jobs:
       - run: bash setup.sh
       - run: ~/.local/bin/axonproof example
       - run: bash .github/start.sh
+      - run: bash setup.sh 2>&1 | tee update.txt && ! grep -q '^downloading' update.txt  # an update keeps the AI models
   windows:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -23,4 +24,6 @@ jobs:
       - run: powershell -ExecutionPolicy Bypass -File setup.ps1
       - run: '& "$env:USERPROFILE\.local\bin\axonproof.cmd" example'
       - run: bash .github/start.sh
+        shell: bash
+      - run: powershell -ExecutionPolicy Bypass -File setup.ps1 2>&1 | tee update.txt && ! grep -q '^downloading' update.txt
         shell: bash

@@ -388,14 +388,15 @@ def agreement(auto, truth):
 # ---------------------------------------------------------------- one image
 def model(name, folder, sha):
     """Path of an AxonDeepSeg model. Downloads it if it is missing and stops if it is not the one this version was tested with."""
-    d = os.path.join(HERE, 'models', folder); f = os.path.join(d, 'fold_all', 'checkpoint_final.pth')
+    import AxonDeepSeg  # it finds its models only in its own folder, setup carries them over when it updates
+    d = os.path.join(os.path.dirname(AxonDeepSeg.__file__), 'models', folder); f = os.path.join(d, 'fold_all', 'checkpoint_final.pth')
     if not os.path.exists(f):
         import tempfile
         from AxonDeepSeg.download_model import download_model
-        print(f'\ndownloading {folder}', flush=True); os.makedirs(os.path.dirname(d), exist_ok=True); back = os.getcwd()
+        print(f'\ndownloading {folder}', flush=True); back = os.getcwd()
         with tempfile.TemporaryDirectory() as tmp:  # it unpacks into the current folder
             os.chdir(tmp)
-            try: download_model(name, destination=os.path.dirname(d), variant='light')
+            try: download_model(name, variant='light')
             finally: os.chdir(back)
     with open(f, 'rb') as h: got = hashlib.file_digest(h, 'sha256').hexdigest()
     if got != sha: sys.exit('An AxonDeepSeg model is not the one this version was tested with, so results could differ. Install AxonProof again.')
@@ -704,8 +705,10 @@ def main():
                 files = [p for n, folder, _ in batch for p in [os.path.join(folder, sub, n + '.png')] if not os.path.exists(p[:-4] + '_seg-myelin.png')]
                 if not files: continue
                 print(f'\nAxonDeepSeg {name}: {len(files)} image(s)', flush=True)  # the start screen looks for this line
-                subprocess.run([os.path.join(os.path.dirname(sys.executable), 'ads_segment'), '-m', path, '-i', *files], cwd=res)
-            done.update({pool.submit(job, *j): j[0] for j in batch})
+                subprocess.run([os.path.join(os.path.dirname(sys.executable), 'ads_segment'), '--allow-large-images', '-m', path, '-i', *files], cwd=res)
+            for n, folder, px in batch:
+                if all(os.path.exists(os.path.join(folder, sub, n + '_seg-myelin.png')) for sub in ('', 'second')): done[pool.submit(job, n, folder, px)] = n
+                else: failed.append(f'{n}: the AI step did not finish. The reason is in last_run.txt in the working files')
         for q, n in done.items():
             try:
                 r = rows[n] = q.result()
