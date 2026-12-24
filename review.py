@@ -2,17 +2,17 @@
 
 axonproof review FOLDER                      check the lines of 120 random fibres, the doubtful axons and 3 random squares per nerve
 axonproof review FOLDER --trace NAME NAME    also trace 30 fibres per named image, without seeing the pipeline's outlines
-axonproof report FOLDER                      write review/report.csv and the approved outlines (shows the real names, so do this last)
+axonproof report FOLDER                      write the report and the corrected results (shows the real names, so do this last)
 """
-import argparse, csv, datetime, functools, hashlib, json, os, random, re, sys, threading, webbrowser, zipfile
+import argparse, csv, datetime, functools, hashlib, json, os, random, re, shutil, sys, threading, webbrowser, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 from roifile import ImagejRoi
 from scipy import ndimage as ndi
 from skimage import draw, io, measure
-from nerve import HERE, SAME, VERSION, home, read_rois
+from nerve import COLOURS, HERE, SAME, VERSION, listing, picture, places, read_rois
 
-RES, OUT = os.path.join(HERE, 'results'), os.path.join(HERE, 'review')
+BASE = HERE; TOP, RES, OUT = places(BASE)
 SIZES, TILE = ((0, 2), (2, 4), (4, 99)), 205  # um classes; review square in px (about 44 um)
 PER_SIZE, PAGE, SQUARES = 40, 24, 3  # fibres to check per class, pictures per page, squares per nerve; the same for every nerve
 FIELDS = ['time', 'reviewer', 'version', 'measurement', 'nerve', 'action', 'target', 'x', 'y', 'inner', 'outer']
@@ -24,8 +24,8 @@ SKIP = {'blurry', 'cut or folded', 'not a fibre'}
 
 def use(base):
     """Work on this study folder."""
-    global RES, OUT
-    RES, OUT = (os.path.join(home(base), f) for f in ('results', 'review'))
+    global BASE, TOP, RES, OUT
+    BASE = base; TOP, RES, OUT = places(base)
 
 
 def named(who):
@@ -57,6 +57,7 @@ def rows_of(path):
 
 
 def write(path, rows):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + '.tmp', 'w', newline='', encoding='utf-8') as h: w = csv.DictWriter(h, rows[0]); w.writeheader(); w.writerows(rows)
     os.replace(path + '.tmp', path)
 
@@ -71,7 +72,7 @@ def area(c): c = np.asarray(c, float); return abs(np.dot(c[:, 0], np.roll(c[:, 1
 
 def g_of(inner, outer, shape):
     """g-ratio of two outlines, counted in pixels like the pipeline does."""
-    m = [draw.polygon2mask(shape, np.asarray(c, float)[:, ::-1] - .5).sum() for c in (inner, outer)]; return float(np.sqrt(m[0] / max(m[1], 1)))
+    m = [len(draw.polygon(*(np.asarray(c, float)[:, ::-1] - .5).T, shape)[0]) for c in (inner, outer)]; return float(np.sqrt(m[0] / max(m[1], 1)))
 
 
 def on_fibre(c, x, y):
@@ -125,7 +126,7 @@ class Nerve:
 
 
 class Study:
-    def __init__(self, who, trace=()):
+    def __init__(self, who, trace=(), tell=None):
         self.outlines = functools.lru_cache(3)(lambda code: self.nerves[code].outlines())  # a few nerves in memory, however many there are
         self.who, self.lock, self.home = who, threading.Lock(), ''; os.makedirs(OUT, exist_ok=True)
         if not os.path.exists(os.path.join(RES, 'summary.csv')): sys.exit('Nothing measured yet. Measure the images first')
@@ -138,7 +139,10 @@ class Study:
             with open(path, encoding='utf-8') as h: key = json.load(h)
         new = [r['image'] for r in rows if r['image'] not in key['codes']]; random.SystemRandom().shuffle(new)
         for n in new: key['codes'][n] = f"Nerve {len(key['codes']) + 1:02d}"
-        self.nerves = {key['codes'][r['image']]: Nerve(r['image'], key['codes'][r['image']], float(r['pixel_um'])) for r in rows}
+        self.nerves = {}
+        for k, r in enumerate(rows, 1):
+            if tell: tell(k, len(rows))
+            c = key['codes'][r['image']]; self.nerves[c] = Nerve(r['image'], c, float(r['pixel_um']))
         unknown = set(trace) - set(key['codes'])
         if unknown: sys.exit('No results for ' + ', '.join(sorted(unknown)))
         for n in trace:  # the places are fixed once, so every reviewer and later version traces the same fibres
@@ -293,7 +297,7 @@ def summarise(n, st, who, stale, spent):
                     f'corrected_median_g_{k}um': round(float(np.median(g) - np.mean(err)), 3) if show else '', f'checked_median_g_{k}um': round(float(np.median(own)), 3) if done and own else ''})
     time = [(spent[i], FAST * len(p.get('items', '1' * 6))) for i, p in enumerate(n.pages) if i in st['done'] and i in spent]; fast = sum(t < least for t, least in time)  # a square needs at least 3 s
     note = 'measured again since the review, check it again' if stale and not done else 'reviewed too fast, do not use script_error' if fast > .25 * len(time) else ''
-    out.update(median_seconds_per_page=round(float(np.median([t for t, _ in time]))) if time else '', pages_too_fast=fast if time else '', note=note, version=VERSION)
+    out.update(median_seconds_per_page=round(float(np.median([t for t, _ in time]))) if time else '', pages_too_fast=fast if time else '', note=note, measurement=n.id, version=VERSION)
     if done: approved(n, st, who, polys, change)
     return out
 
@@ -313,25 +317,104 @@ def approved(n, st, who, polys, change):
     write(f('_fibres.csv'), rows)
 
 
+# ---------------------------------------------------------------- results
+SIZE = {'g_ratio_under2um': 'under2um', 'g_ratio_2to4um': '2to4um', 'g_ratio_over4um': 'over4um'}
+VALUES = ('axons_per_image', 'axons_per_mm2', 'axon_diameter_um', 'g_ratio', *SIZE)
+
+
 def mice():
-    """The mouse, genotype and age a person entered for each image, from mice.csv next to the results."""
-    path = os.path.join(os.path.dirname(OUT), 'mice.csv')
+    """The mouse, genotype and age a person typed for an image, from mice.csv next to the results."""
+    path = os.path.join(TOP, 'mice.csv')
     return {r['image']: r for r in rows_of(path)} if os.path.exists(path) else {}
 
 
-def per_mouse(counts):
-    """The animal is the sample: reviewers of one nerve are averaged first, then the nerves of one mouse, then the mice of one group."""
-    keys = ['estimated_axons_per_mm2'] + [f'corrected_median_g_{k}um' for k in ('under2', '2to4', 'over4')]; about = mice(); nerves = {}
-    for r in counts:
-        if r['approved'] == 'yes' and about.get(r['image'], {}).get('mouse'): nerves.setdefault(r['image'], []).append(r)
-    mean = lambda rows, k: round(float(np.mean(v)), 3) if (v := [float(r[k]) for r in rows if r[k] != '']) else ''
-    animals, groups = {}, {}
-    for n, rows in nerves.items():
-        a = about[n]; animals.setdefault((a['mouse'], a['genotype'], a['age']), []).append(dict({k: mean(rows, k) for k in keys}, fast=any('too fast' in r['note'] for r in rows)))
-    per = [dict(mouse=m, genotype=g, age=t, nerves=len(v), **{k: mean(v, k) for k in keys}, note='has a nerve that was reviewed too fast' if any(r['fast'] for r in v) else '') for (m, g, t), v in sorted(animals.items())]
-    for r in per: groups.setdefault((r['genotype'], r['age']), []).append(r)
-    sd = lambda rows, k: round(float(np.std(v, ddof=1)), 3) if len(v := [float(r[k]) for r in rows if r[k] != '']) > 1 else ''
-    return per, [dict(genotype=g, age=t, mice=len(v), **{f'{s}_{k}': f(v, k) for k in keys for s, f in (('mean', mean), ('sd', sd))}) for (g, t), v in sorted(groups.items())]
+def about():
+    """Mouse, genotype and age of every image: what a person typed, otherwise what the folders say, as in WT/Mouse 3/001.tif."""
+    typed = mice(); out = {}; _, files, names = listing(BASE)
+    for f, n in zip(files, names):
+        inside = f.split(os.sep)[:-1]; mouse = [m[1] for d in inside if (m := re.fullmatch(r'mouse[ _#-]*(.+)', d, re.I))]
+        out[n] = {k: typed[n].get(k) or '' for k in ('mouse', 'genotype', 'age')} if n in typed else dict(mouse=mouse[0] if mouse else '', genotype=inside[0] if inside and not re.match('mouse|batch', inside[0], re.I) else '', age='')
+    return out
+
+
+def checked():
+    """The finished reviews of the measurement in use, per image. A review that was too fast does not count."""
+    path = os.path.join(OUT, 'report.csv'); out = {}
+    for r in rows_of(path) if os.path.exists(path) else []:
+        f = os.path.join(RES, r['image'], r['image'] + '_fibres.csv')
+        if r['approved'] == 'yes' and 'too fast' not in r['note'] and os.path.exists(f) and r.get('measurement') == measurement(f): out.setdefault(r['image'], []).append(r)
+    return out
+
+
+mean = lambda v: round(float(np.mean(v)), 3) if (v := [float(x) for x in v if x != '']) else ''
+sd = lambda v: round(float(np.std(v, ddof=1)), 3) if len(v := [float(x) for x in v if x != '']) > 1 else ''
+
+
+def numbers(r, reviews):
+    """The values of one image, r is its row in the summary. After a review they are the script's with its error taken away."""
+    out = dict(axons_per_image=r['axons'], axons_per_mm2=r['axons_per_mm2'], axon_diameter_um=r['median_axon_um'], g_ratio=r['median_g'], **{k: r['median_g_' + s] for k, s in SIZE.items()})
+    if not reviews: return out
+    all_ = lambda k: mean([v[k] for v in reviews]); out.update(axons_per_image=all_('estimated_axons'), axons_per_mm2=all_('estimated_axons_per_mm2'))
+    for k, s in SIZE.items(): out[k] = all_('corrected_median_g_' + s) or out[k]
+    n = [int(r['n_' + s] or 0) for s in SIZE.values()]
+    if out['g_ratio'] != '' and sum(n): out['g_ratio'] = round(float(out['g_ratio']) - sum(k * (all_('script_error_' + s) or 0) for k, s in zip(n, SIZE.values())) / sum(n), 3)
+    return out
+
+
+def axons_of(name, reviews):
+    """One row per axon of an image, with a person's lines where there are any. With several reviewers, the first one by name."""
+    out = []
+    for r in rows_of(os.path.join(OUT, 'approved', name, f"{name}_{reviews[0]['reviewer']}_fibres.csv") if reviews else os.path.join(RES, name, name + '_fibres.csv')):
+        d, g, who = r['axon_diameter_um'], r['g_ratio'], r.get('lines', 'script'); D = float(d) / float(g) if g else ''
+        good = bool(g) and r.get('left_out') != 'yes' and (who == 'person' or r.get('script_status', r.get('status')) == 'normal')
+        out.append(dict(axon=r['id'], x=r['x'], y=r['y'], axon_diameter_um=d, fibre_diameter_um=round(D, 3) if g else '', myelin_thickness_um=round((D - float(d)) / 2, 3) if g else '', g_ratio=g,
+                        in_g_ratio='yes' if good else 'no', lines={'script': 'computer'}.get(who, who)))
+    return out
+
+
+def tables():
+    """Combined: one table per level, from every axon up to the mouse, which is the sample."""
+    rows = rows_of(os.path.join(RES, 'summary.csv')); use_, who, seen = chosen(rows), about(), checked(); every, single, animals, groups = [], [], {}, {}
+    for r in rows:
+        n = r['image']; a = who.get(n) or dict(mouse='', genotype='', age=''); used = 'yes' if use_[n] else 'no'; v = seen.get(n)
+        s = dict(image=n, **a, used=used, values='corrected' if v else 'computer', **numbers(r, v), note='; '.join(filter(None, (r['warning'], r.get('shares_fibres_with') and 'same area as ' + r['shares_fibres_with']))))
+        every.append(s); single += [dict(image=n, **a, used=used, **x) for x in axons_of(n, v)]
+        if use_[n]: animals.setdefault((a['mouse'] or n, a['genotype'], a['age']), []).append(s)
+    per = [dict(mouse=m, genotype=g, age=t, images=len(v), values=v[0]['values'] if len({s['values'] for s in v}) == 1 else 'partly corrected', **{k: mean([s[k] for s in v]) for k in VALUES},
+                note='' if v[0]['mouse'] else 'no mouse number, counted as its own mouse') for (m, g, t), v in sorted(animals.items(), key=lambda q: (q[0][1], q[0][2], q[0][0]))]
+    for p in per: groups.setdefault((p['genotype'], p['age']), []).append(p)
+    group = [dict(genotype=g, age=t, mice=len(v), **{f'{w}_{k}': f([p[k] for p in v]) for k in VALUES for w, f in (('mean', mean), ('sd', sd))}) for (g, t), v in groups.items()]
+    for f, q in (('all_samples.csv', every), ('per_mouse.csv', per), ('per_group.csv', group), (os.path.join('For graphs', 'all_axons.csv'), single)):
+        f = os.path.join(TOP, 'Combined', f)
+        if q: write(f, q)
+        elif os.path.exists(f): os.remove(f)
+    return per
+
+
+def sample(name, reviews):
+    """Samples/NAME: everything about one image, with the lines that count now."""
+    old, d = os.path.join(RES, name, name), os.path.join(TOP, 'Samples', name); new = os.path.join(d, name); os.makedirs(d, exist_ok=True)
+    src = os.path.join(OUT, 'approved', name, f"{name}_{reviews[0]['reviewer']}") if reviews else old; rows = axons_of(name, reviews); write(new + '_axons.csv', rows)
+    inside = lambda f: [(i.filename, i.CRC) for i in zipfile.ZipFile(f).infolist()] if os.path.exists(f) else None; pairs = [(src + a, new + b) for a, b in (('_axons.zip', '_inner_lines.zip'), ('_outer.zip', '_outer_lines.zip'))]
+    if all(inside(a) == inside(b) for a, b in pairs): return  # drawn before, and a whole nerve takes a while
+    img = io.imread(old + '.png'); inner, outer = (read_rois(a, img.shape, named=True) for a, _ in pairs); ax = inner > 0
+    for k, m in (('axon', ax * 255), ('myelin', ((outer > 0) & ~ax) * 255), ('axonmyelin', np.where(ax, 255, (outer > 0) * 127))): io.imsave(f'{new}_{k}.png', m.astype(np.uint8), check_contrast=False)
+    if not reviews and os.path.exists(old + '_overlay.png'): shutil.copy(old + '_overlay.png', new + '_lines.png')
+    else:
+        col = np.zeros((inner.max() + 1, 3), np.uint8); col[1:] = COLOURS['check']
+        for r in rows:
+            if r['in_g_ratio'] == 'yes': col[int(r['axon'])] = COLOURS['normal']
+        io.imsave(new + '_lines.png', picture(img, inner, outer, io.imread(old + '_region.png') > 0, col), check_contrast=False)
+    for a, b in pairs: shutil.copy(a, b)  # last, they say that the rest is done
+
+
+def results(tell=None):
+    """Combined and Samples, from the measurements and the last report. Returns the rows per mouse."""
+    per, seen = tables(), checked(); names = [r['image'] for r in rows_of(os.path.join(RES, 'summary.csv'))]
+    for k, n in enumerate(names, 1):
+        if tell: tell(k, len(names))
+        sample(n, seen.get(n))
+    return per
 
 
 def report():
@@ -353,15 +436,14 @@ def report():
             traced.append(dict(base, hand_axon_um=round(float(2 * np.sqrt(i / np.pi) * n.px), 3), auto_axon_um=float(near['axon_diameter_um']) if lab else '', hand_g=g, auto_g=auto,
                                difference=round(auto - g, 3) if lab else '', note='' if lab else 'the pipeline has no axon here'))
     if counts:
-        write(os.path.join(OUT, 'report.csv'), counts); print('saved review/report.csv'); per, groups = per_mouse(counts)
-        if per: write(os.path.join(OUT, 'per_mouse.csv'), per); write(os.path.join(OUT, 'per_group.csv'), groups); print(f'saved review/per_mouse.csv ({len(per)} mice) and review/per_group.csv')
+        write(os.path.join(OUT, 'report.csv'), counts); print('saved ' + os.path.join(OUT, 'report.csv'))
         for r in counts:
             print(f"{r['image']} ({r['reviewer']}): " + (f"{r['script_axons']} axons by the script, {r['reviewed_axons']} after your check, about {r['estimated_axons']} in the whole nerve; "
                   f"{r['lines_fixed']} of {r['fibres_checked']} fibres fixed, g-ratio of the script off by {r['script_error_under2um']} / {r['script_error_2to4um']} / {r['script_error_over4um']}"
                   if r['approved'] == 'yes' else f"not finished, {r['pages_done']} of {r['pages']} pages") + (f"  <-- {r['note']}" if r['note'] else ''))
             if r['shares_fibres_with']: print(f"    SAME AREA as {r['shares_fibres_with']}, do not count them as separate samples")
     if traced:
-        write(os.path.join(OUT, 'traced_fibres.csv'), traced); print('saved review/traced_fibres.csv')
+        write(os.path.join(OUT, 'traced_fibres.csv'), traced); print('saved ' + os.path.join(OUT, 'traced_fibres.csv'))
         for key in sorted({(r['image'], r['reviewer']) for r in traced}):
             q = [r for r in traced if (r['image'], r['reviewer']) == key and r['difference'] != '']; d = np.array([r['difference'] for r in q])
             if len(d) < 2: continue
@@ -378,9 +460,9 @@ def test():
     import contextlib, io as text, tempfile, urllib.error, urllib.request
     from skimage import draw
     from nerve import write_rois
-    global RES, OUT
+    global BASE, TOP, RES, OUT
     with tempfile.TemporaryDirectory() as d:
-        RES, OUT = os.path.join(d, 'results'), os.path.join(d, 'review'); os.makedirs(os.path.join(RES, 'secret_WT'))
+        BASE = TOP = d; RES, OUT = os.path.join(d, 'results'), os.path.join(d, 'review'); os.makedirs(os.path.join(RES, 'secret_WT'))
         f = os.path.join(RES, 'secret_WT', 'secret_WT'); a, o = np.zeros((300, 300), int), np.zeros((300, 300), int); rows = []
         for i, (y, x) in enumerate([(y, x) for y in range(30, 280, 40) for x in range(30, 280, 40)], 1):
             o[draw.disk((y + .5, x + .5), 12)] = i; a[draw.disk((y + .5, x + .5), 6)] = i
@@ -390,7 +472,7 @@ def test():
         with open(f + '_doubtful.json', 'w', encoding='utf-8') as h: json.dump(dict(ours=[7, 8], theirs=[dict(x=50., y=50., inner=circle(50, 50, 4))]), h)
         region = np.zeros((300, 300), np.uint8); region[10:290, 10:290] = 255
         io.imsave(f + '_region.png', region, check_contrast=False); io.imsave(f + '.png', region, check_contrast=False)
-        write(os.path.join(RES, 'summary.csv'), [dict(image='secret_WT', pixel_um=.2167, version=VERSION)])
+        write(os.path.join(RES, 'summary.csv'), [dict(image='secret_WT', pixel_um=.2167, version=VERSION, normal=49, axons=49, axons_per_mm2=100, median_axon_um=2.6, median_g=.5, warning='', median_g_under2um='', median_g_2to4um=.5, median_g_over4um='', n_under2um=0, n_2to4um=49, n_over4um=0)])
         srv = serve(Study('AB', ['secret_WT'])); threading.Thread(target=srv.serve_forever, daemon=True).start(); url = f'http://127.0.0.1:{srv.server_port}'
 
         def call(path, body=None, **head):
@@ -424,14 +506,23 @@ def test():
         assert c['pages_too_fast'] == len(kinds) and 'too fast' in c['note'], 'pages approved within a second'
         n = 40 - (two in ids) - ('7' in ids); assert abs(c['script_error_2to4um'] - .1 / n) < .001, ('one of the fibres is .5 by the script and .4 by hand', c['script_error_2to4um'])
         done = {r['id']: r for r in rows_of(os.path.join(OUT, 'approved', 'secret_WT', 'secret_WT_AB_fibres.csv'))}; assert abs(float(done[one]['g_ratio']) - .4) < .01 and done[one]['lines'] == 'person' and '7' not in done and len(done) == 49
+        # results: the review was too fast, so the computer's values stay until it is a proper one
+        table = lambda k: rows_of(os.path.join(d, 'Combined', *k.split('/'))); per = results(); assert (per[0]['mouse'], per[0]['values'], per[0]['axons_per_image'], per[0]['g_ratio']) == ('secret_WT', 'computer', 49, .5) and 'own mouse' in per[0]['note'], per
+        ours = os.path.join(d, 'Samples', 'secret_WT', 'secret_WT_'); clean = io.imread(ours + 'axonmyelin.png'); assert ((clean == 255) == (a > 0)).mean() > .99 and ((clean == 127) == ((o > 0) & (a == 0))).mean() > .99 and len(table('For graphs/all_axons.csv')) == 49
+        c['note'] = ''; write(os.path.join(OUT, 'report.csv'), [c]); per = results(); assert per[0]['values'] == 'corrected' and abs(per[0]['g_ratio'] - (.5 - .1 / n)) < .002 and per[0]['axons_per_image'] == 49, per
+        x = {r['axon']: r for r in table('For graphs/all_axons.csv')}; assert '7' not in x and x[one]['lines'] == 'person' and x[two]['in_g_ratio'] == 'no' and x['m0']['g_ratio'] == '' and all(os.path.exists(ours + e) for e in ('lines.png', 'axon.png', 'myelin.png', 'inner_lines.zip', 'outer_lines.zip', 'axons.csv'))
         rows[0]['g_ratio'] = .6; write(f + '_fibres.csv', rows); assert not Study('AB').state('Nerve 01')['removed'], 'old decisions must not count for a new measurement'
+        assert results()[0]['values'] == 'computer', 'an old review must not correct a new measurement'
+        # folders name the mouse, typing wins, and the mouse is the sample
+        q = rows_of(os.path.join(RES, 'summary.csv'))[0]; who = {}
+        for m, g in (('WT/Mouse 1/a', .4), ('WT/Mouse 1/b', .6), ('WT/Mouse 2/c', .8), ('Batch 1/d', .5)):
+            os.makedirs(os.path.join(d, 'images', os.path.dirname(m)), exist_ok=True); open(os.path.join(d, 'images', m + '.tif'), 'w').close(); n = m.replace('/', '_'); os.makedirs(os.path.join(RES, n)); who[n] = dict(q, image=n, median_g=g); write(os.path.join(RES, n, n + '_fibres.csv'), rows)
+        write(os.path.join(RES, 'summary.csv'), list(who.values())); write(os.path.join(d, 'mice.csv'), [dict(image='Batch 1_d', mouse='9', genotype='het', age='3')])
+        assert [(p['mouse'], p['genotype'], p['images'], p['g_ratio']) for p in tables()] == [('1', 'WT', 2, .5), ('2', 'WT', 1, .8), ('9', 'het', 1, .5)], tables()
+        assert [(g['genotype'], g['mice'], g['mean_g_ratio']) for g in table('per_group.csv')] == [('WT', '2', '0.65'), ('het', '1', '0.5')]
     q = lambda n, w='', s='', k=9: dict(image=n, warning=w, shares_fibres_with=s, normal=k)
     assert chosen([q('a', s='b (90% of the axons)', k=5), q('b', s='a (80% of the axons); c (1) (50% of the axons)'), q('c', 'BLURRY, do not use the g-ratio'), q('d')]) == {'a': False, 'b': True, 'c': False, 'd': True}
-    globals()['mice'] = lambda: {n: dict(mouse=m, genotype=g, age='3') for n, m, g in (('a', '1', 'WT'), ('b', '1', 'WT'), ('c', '2', 'WT'), ('d', '3', 'het'))}
-    r = lambda n, g: dict(image=n, approved='yes', note='', estimated_axons_per_mm2=10, corrected_median_g_under2um=g, corrected_median_g_2to4um='', corrected_median_g_over4um=g)
-    per, groups = per_mouse([r('a', .4), r('a', .6), r('b', .7), r('c', .8), r('d', .5)])
-    assert [p['corrected_median_g_under2um'] for p in per] == [.6, .8, .5] and [(g['genotype'], g['mice'], g['mean_corrected_median_g_under2um']) for g in groups] == [('WT', 2, .7), ('het', 1, .5)], 'the mouse is the sample'
-    print('review self-check ok: blinding, saving, undo, restart and report')
+    print('review self-check ok: blinding, saving, undo, restart, report and results')
 
 
 def main():
@@ -440,7 +531,7 @@ def main():
     ap.add_argument('--test', action='store_true'); ap.add_argument('--port', type=int, default=8765); ap.add_argument('--no-browser', action='store_true'); a = ap.parse_args()
     if a.test: return test()
     use(os.path.abspath(a.folder))
-    if a.report: return report()
+    if a.report: report(); results(); return print('saved ' + os.path.join(TOP, 'Combined'))
     try: who = named(a.reviewer or input('Your name (optional): '))
     except ValueError as e: sys.exit(str(e))
     study = Study(who, a.trace)

@@ -18,7 +18,8 @@ for k in range(900):
     if not s['busy']: break
     time.sleep(1)
 assert [(i['name'], i['note'], i['genotype']) for i in s['images']] == [('WT_batch é_drawn_nerve', 'Good', 'WT')], s
-for f in ('summary.csv', 'pictures', 'masks', 'tables'): assert os.path.exists(os.path.join(sys.argv[1], 'AxonProof', f)), f
+per = call('/do', dict(action='results'))['per']; assert len(per) == 1 and per[0]['genotype'] == 'WT', per
+for f in ('Combined/per_mouse.csv', 'Combined/For graphs/all_axons.csv', 'Samples/WT_batch é_drawn_nerve/WT_batch é_drawn_nerve_axonmyelin.png', 'Working files/summary.csv'): assert os.path.exists(os.path.join(sys.argv[1], 'AxonProof', f)), f
 with urllib.request.urlopen(call('/do', dict(action='review', who='Ada Test'))['url'] + '/overview') as r: o = json.loads(r.read())
 assert len(o['nerves']) == 1 and o['home'], o
 print('start screen ok: measured a study and opened its review')

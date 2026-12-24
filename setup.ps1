@@ -13,6 +13,7 @@ Run uv pip install --python env\Scripts\python.exe -r requirements.lock   # exac
 Run env\Scripts\python.exe nerve.py --test
 Run env\Scripts\python.exe review.py --test
 Run env\Scripts\python.exe axonproof.py test
+Run env\Scripts\python.exe nerve.py --models   # about 680 MB, only the first time
 New-Item -ItemType Directory -Force $bin | Out-Null
 $cmd = "$bin\axonproof.cmd"
 Set-Content -Encoding Default $cmd "@echo off`r`nset PYTHONUTF8=1`r`n`"$PSScriptRoot\env\Scripts\python.exe`" `"$PSScriptRoot\axonproof.py`" %*"

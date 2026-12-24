@@ -14,7 +14,7 @@ from PIL import Image
 
 KEEP = os.path.join(os.path.expanduser('~'), '.axonproof.json')  # last folders and name
 ABOUT = ('mouse', 'genotype', 'age')
-NOTES = (('BLURRY', 'Blurry, no g-ratio'), ('OVEREXPOSED', 'Overexposed, no g-ratio'), ('many odd', 'Many odd axons'))
+NOTES = (('BLURRY', 'Blurry, no g-ratio'), ('OVEREXPOSED', 'Overexposed, no g-ratio'), ('many odd', 'Many odd axons'), ('outside the nerve', 'Part of the nerve may be left out'))
 
 
 def pick(start):
@@ -34,6 +34,8 @@ def show(path):
 
 
 def blocked(e):
+    file = str(e.filename2 or e.filename or '')
+    if file.endswith('.csv'): return f'{os.path.basename(file)} is open in another program. Close it and try again'
     where = 'Open System Settings, Privacy & Security, Files and Folders, switch the folder on for Terminal, then open AxonProof again' if sys.platform == 'darwin' else 'Choose a folder you may read and write'
     return f'This computer does not let AxonProof use {e.filename or "this folder"}. {where}'
 
@@ -47,12 +49,13 @@ def ahead(text):
 
 class App:
     def __init__(self, keep=KEEP):
-        self.keep, self.folder, self.who, self.recent, self.job, self.page, self.lock = keep, '', '', [], None, None, threading.Lock()
+        self.keep, self.folder, self.who, self.recent, self.job, self.page, self.lock, self.now = keep, '', '', [], None, None, threading.Lock(), ''
         if os.path.exists(keep):
             with contextlib.suppress(ValueError, OSError), open(keep, encoding='utf-8') as h: d = json.load(h); self.folder, self.who, self.recent = str(d.get('folder', '')), str(d.get('who', '')), [str(f) for f in d.get('recent', [])]
         if not os.path.isdir(self.folder): self.folder = ''
 
-    def path(self, *p): return os.path.join(nerve.home(self.folder), *p)
+    def path(self, *p): return os.path.join(nerve.places(self.folder)[1], *p)  # the working files
+    def tell(self, k, n): self.now = f'{k} of {n}'
     def busy(self): return self.job is not None and self.job.poll() is None
 
     def remember(self):
@@ -64,34 +67,37 @@ class App:
     def said(self):
         """What the last measurement printed, for the errors."""
         try:
-            with open(self.path('results', 'last_run.txt'), encoding='utf-8', errors='replace') as h: return h.read()
+            with open(self.path('last_run.txt'), encoding='utf-8', errors='replace') as h: return h.read()
         except OSError: return ''
 
     def images(self):
         """Every image with its state. Real names and no codes, so this screen does not unblind a review."""
-        _, files, names = nerve.listing(self.folder); about, rows, out, early = review.mice(), [], [], 0
-        table = self.path('results', 'summary.csv')
+        _, files, names = nerve.listing(self.folder); about, rows, out, early = review.about(), [], [], 0
+        table = self.path('summary.csv')
         if os.path.exists(table): rows = review.rows_of(table)
         yes, same = review.chosen(rows), {r['image']: r.get('shares_fibres_with', '') for r in rows}; busy, text = self.busy(), self.said(); now = int(ahead(text))
         for f, n in zip(files, names):
-            d = self.path('results', n); r = nerve.finished(d, n); error = re.search(r'^  ' + re.escape(n) + ': (.+)$', text, re.M); parts = sum(os.path.exists(os.path.join(d, *p)) for p in ((n + '_seg-myelin.png',), ('second', n + '_seg-myelin.png')))
+            d = self.path(n); r = nerve.finished(d, n); error = re.search(r'^  ' + re.escape(n) + ': (.+)$', text, re.M); parts = sum(os.path.exists(os.path.join(d, *p)) for p in ((n + '_seg-myelin.png',), ('second', n + '_seg-myelin.png')))
             if r:
                 bad = [w for k, w in NOTES if k in r['warning']]; twin = 'ame area as ' + re.sub(r' \(\d+% of the axons\)', '', same[n]).replace('; ', ' and ') if same.get(n) else ''
                 note = '. '.join(bad + ['S' + twin] * bool(twin)) if bad or twin and not yes.get(n) else 'Good' + (', s' + twin if twin else '')
-            elif busy: note = 'Measuring' if re.search(r'^measuring ' + re.escape(n) + '$', text, re.M) else 'Finding axons' if parts < 2 and early == now else 'Waiting'; early += parts < 2
+            elif busy and re.search(r'^measuring ' + re.escape(n) + '$', text, re.M): at = int((re.findall('^' + re.escape(n) + r' (\d+)%$', text, re.M) or [0])[-1]); note = f'Measuring {at}%'; parts += at / 50
+            elif busy: note = 'Finding axons' if parts < 2 and early == now else 'Waiting'; early += parts < 2
             else: note = error[1][0].upper() + error[1][1:].replace('; run again with --pixel', '') if error else 'Not measured'
-            out.append(dict(name=n, measured=bool(r), done=4 if r else parts, note=note, ok=note.startswith('Good'), review=bool(r) and n in yes and yes[n],
-                            **(about.get(n) or dict.fromkeys(ABOUT, '') | dict(genotype=self.strain(f)))))
+            out.append(dict(name=n, measured=bool(r), done=4 if r else parts, note=note, ok=note.startswith('Good'), review=bool(r) and n in yes and yes[n], **{k: about[n][k] for k in ABOUT}))
         return out
 
-    def strain(self, file):
-        """The first folder an image is in, as a first guess for its genotype."""
-        return file.split(os.sep)[0] if os.sep in file else ''
+    def step(self, images):
+        """What the measurement is doing, in words."""
+        text = '\n' + self.said(); now = text.rpartition('\nAxonDeepSeg ')[2]
+        if all(i['measured'] for i in images): return 'Making the tables'
+        at = next((f'Image {k} of {len(images)}, ' + w for w, a in (('finding axons', 'Finding'), ('measuring', 'Measuring')) for k, i in enumerate(images, 1) if i['note'].startswith(a) and (a == 'Measuring' or re.search(r'\d+/\d+ \[', now) and 'Successfully saved' not in now)), '')
+        return at or ('Loading the AI' if '\nAxonDeepSeg ' in text else 'Downloading the AI models, only this once' if '\ndownloading ' in text else 'Reading the images')
 
     def left(self, images):
         """Share done, and the time to go. Measuring takes about as long as both AI models together."""
         done, all_ = sum(i['done'] for i in images) + ahead(self.said()), 4 * len(images); new = done - self.since[1]
-        if new < .03 * (all_ - self.since[1]): return done / all_, ''
+        if new < 3: return done / all_, ''  # the first image is slower, a guess from it would be far off
         m = (time.time() - self.since[0]) / new * (all_ - done) / 60
         return done / all_, 'less than a minute left' if m < 1 else f'about {m:.0f} min left'
 
@@ -99,31 +105,31 @@ class App:
         """The picture with the lines, or the plain image if it is not measured yet."""
         src, files, names = nerve.listing(self.folder)
         if name not in names: raise ValueError('unknown image')
-        done = self.path('results', name, name + '_overlay.png')
+        done = self.path(name, name + '_overlay.png')
         if os.path.exists(done):
             with open(done, 'rb') as h: return h.read()
         h = io.BytesIO(); Image.fromarray(nerve.load(os.path.join(src, files[names.index(name)]))[0]).save(h, 'PNG'); return h.getvalue()
 
     def progress(self):
         """How many of the nerves chosen for review this reviewer has approved, without opening the images."""
-        key, log = (self.path('review', f) for f in ('key_do_not_open.json', f'decisions_{self.who}.csv'))
+        key, log = (os.path.join(review.OUT, f) for f in ('key_do_not_open.json', f'decisions_{self.who}.csv'))
         if not (os.path.exists(key) and os.path.exists(log)): return set()
         with open(key, encoding='utf-8') as h: code = {c: n for n, c in json.load(h)['codes'].items()}
         now, done = {}, set()
         for e in review.rows_of(log):
             if e['action'] not in ('approve_nerve', 'reopen_nerve') or e['nerve'] not in code: continue
-            n = code[e['nerve']]; f = self.path('results', n, n + '_fibres.csv')
+            n = code[e['nerve']]; f = self.path(n, n + '_fibres.csv')
             if n not in now: now[n] = review.measurement(f) if os.path.exists(f) else ''
             if e['measurement'] == now[n]: (done.add if e['action'] == 'approve_nerve' else done.discard)(n)
         return done
 
     def state(self):
-        s = dict(folder=self.folder, who=self.who, recent=self.recent, busy=self.busy(), images=[], approved=0, left='', problem='')
+        s = dict(folder=self.folder, who=self.who, recent=self.recent, busy=self.busy(), images=[], approved=0, left='', step='', problem='')
         if self.folder:
             review.use(self.folder)
             try: s['images'] = self.images()
             except PermissionError as e: s['problem'] = blocked(e); return s
-            if s['busy']: s['share'], s['left'] = self.left(s['images'])
+            if s['busy']: (s['share'], s['left']), s['step'] = self.left(s['images']), self.step(s['images'])
             done = self.progress(); s['approved'] = sum(i['review'] and i['name'] in done for i in s['images'])
             if not s['images']: s['problem'] = 'There are no .tif, .tiff or .png images in this folder or in the folders in it'
             elif len({i['name'] for i in s['images']}) < len(s['images']): s['problem'] = 'Two images would get the same name. Rename one of them'
@@ -147,10 +153,10 @@ class App:
         if a in ('about', 'use') and d.get('name') not in names: raise ValueError('unknown image')
         if a == 'about':
             if d.get('field') not in ABOUT: raise ValueError('unknown field')
-            m = review.mice(); m.setdefault(d['name'], dict(image=d['name'], mouse='', genotype=self.strain(files[names.index(d['name'])]), age=''))[d['field']] = str(d['value']).strip()[:60]
-            os.makedirs(self.path(), exist_ok=True); review.write(self.path('mice.csv'), [m[n] for n in sorted(m)]); return {}
+            m = review.mice(); m.setdefault(d['name'], dict(image=d['name'], **review.about()[d['name']]))[d['field']] = str(d['value']).strip()[:60]
+            review.write(os.path.join(review.TOP, 'mice.csv'), [m[n] for n in sorted(m)]); return {}
         if a == 'use':
-            f = self.path('review', 'left_out.json'); own = {}; os.makedirs(self.path('review'), exist_ok=True)
+            f = os.path.join(review.OUT, 'left_out.json'); own = {}; os.makedirs(review.OUT, exist_ok=True)
             if os.path.exists(f):
                 with open(f, encoding='utf-8') as h: own = json.load(h)
             own[d['name']] = bool(d['value']); self.close()
@@ -158,26 +164,25 @@ class App:
             return {}
         if a == 'measure':
             if self.busy(): return {}
-            self.close(); os.makedirs(self.path('results'), exist_ok=True); more = []
+            self.close(); os.makedirs(self.path(), exist_ok=True); more = []
             if d.get('pixel'):
                 px = float(d['pixel'])
                 if not .01 < px < 10: raise ValueError('The pixel size is given in um, for example 0.21667')
                 more = ['--pixel', str(px)]
             self.since = time.time(), sum(i['done'] for i in self.images())
-            with open(self.path('results', 'last_run.txt'), 'w', encoding='utf-8') as h:
+            with open(self.path('last_run.txt'), 'w', encoding='utf-8') as h:
                 self.job = subprocess.Popen([sys.executable, '-u', os.path.join(nerve.HERE, 'nerve.py'), '--folder', self.folder, *more], stdout=h, stderr=subprocess.STDOUT, env=dict(os.environ, PYTHONUTF8='1'))
             return {}
         if self.busy(): raise ValueError('Wait until the images are measured')
         if a == 'review':
-            self.who = review.named(d.get('who', '')); self.remember(); self.close(); study = review.Study(self.who); study.home = d['home']; self.page = review.serve(study); threading.Thread(target=self.page.serve_forever, daemon=True).start()
+            self.who = review.named(d.get('who', '')); self.remember(); self.close(); study = review.Study(self.who, tell=self.tell); study.home = d['home']; self.page = review.serve(study); threading.Thread(target=self.page.serve_forever, daemon=True).start()
             return dict(url=f'http://127.0.0.1:{self.page.server_port}')
-        if a == 'report':
-            with contextlib.redirect_stdout(io.StringIO()) as text: counts, _ = review.report()
-            show(self.path('review')); fast = sum('too fast' in r['note'] for r in counts); n = sum(r['approved'] == 'yes' for r in counts)
-            return dict(said=f'Report saved in the review folder, {n} approved {"nerve" if n == 1 else "nerves"}' + (f', {fast} of them reviewed too fast to use' if fast else ''))
-        if a == 'show':
-            if not os.path.exists(self.path('masks')): nerve.collect([r['image'] for r in review.rows_of(self.path('results', 'summary.csv'))], self.path('results'))  # measured before 2.1
-            show(self.path()); return {}
+        if a == 'results':
+            if any(f.startswith('decisions_') for f in os.listdir(review.OUT)) if os.path.isdir(review.OUT) else False:
+                with contextlib.redirect_stdout(io.StringIO()): fast = [r['image'] for r in review.report()[0] if 'too fast' in r['note']]
+            else: fast = []
+            return dict(per=review.results(self.tell), fast=fast)
+        if a == 'show': show(review.TOP); return {}
         raise ValueError('unknown action')
 
 
@@ -190,6 +195,7 @@ def serve(app, port=0):
             if self.path == '/': self.send(page, 'text/html; charset=utf-8')
             elif self.path == '/state':
                 with app.lock: self.send(app.state())
+            elif self.path == '/now': self.send({'now': app.now})  # without the lock, it is asked for while something runs
             elif self.path.startswith('/picture?'):
                 try: self.send(app.picture(urllib.parse.unquote(self.path[9:])), 'image/png')
                 except (ValueError, OSError) as e: self.send({'error': str(e)}, code=404)
@@ -200,7 +206,7 @@ def serve(app, port=0):
             if d is None: return
             try:
                 d = json.loads(d); d['home'] = f'http://127.0.0.1:{self.server.server_port}'
-                with app.lock: self.send(app.do(d))
+                with app.lock: app.now = ''; self.send(app.do(d))
             except PermissionError as e: self.send({'error': blocked(e)}, code=400)
             except (ValueError, KeyError, TypeError, OSError) as e: self.send({'error': str(e)}, code=400)
             except SystemExit as e: self.send({'error': str(e)}, code=400)  # the way nerve.py and review.py say what is missing
@@ -232,7 +238,7 @@ def test():
         was, nerve.listing = nerve.listing, refuse; assert 'does not let' in state()['problem'] and call('/do', dict(action='measure'))[0] == 400; nerve.listing = was
         head = '\nAxonDeepSeg x: 0 of 3 image(s) done\n'; bar = ' 0/4 [\r 1/4 [\r 4/4 [\r 4/4 [\n'
         assert [ahead(t) for t in ('', head, head + bar, head + bar + ' 0/4 [\r 2/4 [', head + bar + 'Successfully saved', head + bar + 'Successfully saved' + head)] == [0, 0, 1, 1.5, 0, 0]
-        assert do(action='review') == 400 and do(action='report') == 400, 'nothing measured yet'
+        assert do(action='review') == 400 and do(action='results') == 400, 'nothing measured yet'
         assert call('/do', dict(action='show'), Host='evil.example')[0] == 403 and call('/do', dict(action='show'), **{'Content-Type': 'text/plain'})[0] == 403
         assert App(os.path.join(d, 'keep.json')).folder == study; srv.shutdown(); srv.server_close()
     print('start screen self-check ok: folders, names, mouse list, pictures, a blocked folder, and other websites are refused')
