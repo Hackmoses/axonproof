@@ -53,11 +53,11 @@ def chosen(rows):
 
 
 def rows_of(path):
-    with open(path, newline='') as h: return list(csv.DictReader(h))
+    with open(path, newline='', encoding='utf-8-sig') as h: return list(csv.DictReader(h))
 
 
 def write(path, rows):
-    with open(path + '.tmp', 'w', newline='') as h: w = csv.DictWriter(h, rows[0]); w.writeheader(); w.writerows(rows)
+    with open(path + '.tmp', 'w', newline='', encoding='utf-8') as h: w = csv.DictWriter(h, rows[0]); w.writeheader(); w.writerows(rows)
     os.replace(path + '.tmp', path)
 
 
@@ -87,7 +87,7 @@ class Nerve:
         self.id = measurement(self.file('_fibres.csv'))
         self.rows = {r['id']: r for r in rows_of(self.file('_fibres.csv'))}
         self.region = io.imread(self.file('_region.png')) > 0; self.h, self.w = self.region.shape
-        with open(self.file('_doubtful.json')) as h: self.doubt = json.load(h)
+        with open(self.file('_doubtful.json'), encoding='utf-8') as h: self.doubt = json.load(h)
         self.theirs = {f'm{i}': d for i, d in enumerate(self.doubt['theirs'])}
         rng = random.Random(self.id); self.sample = []  # the same fibres and squares for every reviewer of this measurement
         for lo, hi in SIZES:
@@ -135,7 +135,7 @@ class Study:
         if old: sys.exit('Measured with an older version. Measure again: ' + ', '.join(old))
         path = os.path.join(OUT, 'key_do_not_open.json'); key = {'codes': {}, 'trace': {}}
         if os.path.exists(path):
-            with open(path) as h: key = json.load(h)
+            with open(path, encoding='utf-8') as h: key = json.load(h)
         new = [r['image'] for r in rows if r['image'] not in key['codes']]; random.SystemRandom().shuffle(new)
         for n in new: key['codes'][n] = f"Nerve {len(key['codes']) + 1:02d}"
         self.nerves = {key['codes'][r['image']]: Nerve(r['image'], key['codes'][r['image']], float(r['pixel_um'])) for r in rows}
@@ -143,7 +143,7 @@ class Study:
         if unknown: sys.exit('No results for ' + ', '.join(sorted(unknown)))
         for n in trace:  # the places are fixed once, so every reviewer and later version traces the same fibres
             if n not in key['trace']: key['trace'][n] = self.nerves[key['codes'][n]].fibres()
-        with open(path + '.tmp', 'w') as h: json.dump(key, h, indent=1)
+        with open(path + '.tmp', 'w', encoding='utf-8') as h: json.dump(key, h, indent=1)
         os.replace(path + '.tmp', path)
         self.targets = {f"{c}/{i}": (c, x, y) for c, n in self.nerves.items() for i, (x, y) in enumerate(key['trace'].get(n.name, []), 1)}
         self.path = os.path.join(OUT, f'decisions_{who}.csv')
@@ -209,7 +209,7 @@ class Study:
         e.update(time=datetime.datetime.now().astimezone().isoformat(timespec='seconds'), reviewer=self.who, version=VERSION, measurement=n.id, nerve=code, action=a, target=t)
         with self.lock:  # one line per decision, never rewritten
             fresh = not os.path.exists(self.path)
-            with open(self.path, 'a', newline='') as h:
+            with open(self.path, 'a', newline='', encoding='utf-8') as h:
                 w = csv.DictWriter(h, FIELDS)
                 if fresh: w.writeheader()
                 w.writerow(e); h.flush(); os.fsync(h.fileno())
@@ -387,7 +387,7 @@ def test():
             rows.append(dict(id=i, x=x, y=y, status='normal', axon_diameter_um=2.6, fibre_diameter_um=5.2, g_ratio=.5))
         for s, m in (('_axons.zip', a), ('_outer.zip', o), ('_other.zip', o * (o == 5))): write_rois(f + s, m, set(range(1, 50)))
         write(f + '_fibres.csv', rows); circle = lambda x, y, r: (np.c_[np.cos(ang), np.sin(ang)] * r + [x, y]).tolist(); ang = np.linspace(0, 2 * np.pi, 60, endpoint=False)
-        with open(f + '_doubtful.json', 'w') as h: json.dump(dict(ours=[7, 8], theirs=[dict(x=50., y=50., inner=circle(50, 50, 4))]), h)
+        with open(f + '_doubtful.json', 'w', encoding='utf-8') as h: json.dump(dict(ours=[7, 8], theirs=[dict(x=50., y=50., inner=circle(50, 50, 4))]), h)
         region = np.zeros((300, 300), np.uint8); region[10:290, 10:290] = 255
         io.imsave(f + '_region.png', region, check_contrast=False); io.imsave(f + '.png', region, check_contrast=False)
         write(os.path.join(RES, 'summary.csv'), [dict(image='secret_WT', pixel_um=.2167, version=VERSION)])

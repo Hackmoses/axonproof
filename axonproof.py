@@ -108,7 +108,7 @@ class App:
         """How many of the nerves chosen for review this reviewer has approved, without opening the images."""
         key, log = (self.path('review', f) for f in ('key_do_not_open.json', f'decisions_{self.who}.csv'))
         if not (os.path.exists(key) and os.path.exists(log)): return set()
-        with open(key) as h: code = {c: n for n, c in json.load(h)['codes'].items()}
+        with open(key, encoding='utf-8') as h: code = {c: n for n, c in json.load(h)['codes'].items()}
         now, done = {}, set()
         for e in review.rows_of(log):
             if e['action'] not in ('approve_nerve', 'reopen_nerve') or e['nerve'] not in code: continue
@@ -210,7 +210,7 @@ def serve(app, port=0):
 def test():
     import tempfile, urllib.error, urllib.request
     with tempfile.TemporaryDirectory() as d:
-        study = os.path.join(d, 'my study é'); os.makedirs(study); open(os.path.join(study, 'a.tif'), 'w').close(); open(os.path.join(study, 'b.ome.tif'), 'w').close()
+        study = os.path.join(d, 'my study é'); os.makedirs(study); open(os.path.join(study, 'a.tif'), 'w', encoding='utf-8').close(); open(os.path.join(study, 'b.ome.tif'), 'w', encoding='utf-8').close()
         app = App(os.path.join(d, 'keep.json')); srv = serve(app); threading.Thread(target=srv.serve_forever, daemon=True).start(); url = f'http://127.0.0.1:{srv.server_port}'
 
         def call(path, body=None, **head):
