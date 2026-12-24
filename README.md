@@ -158,7 +158,7 @@ under codes such as Nerve 07, and each one has about 10 pages.
 | Pages | What you see | What you do |
 |---|---|---|
 | **Lines** | 24 random fibres per page, 40 for each of three axon sizes | tap a fibre whose lines miss the edge, fix it, then approve the page |
-| **Split myelin** | fibres with a grey gap in the myelin and a second dark ring, or something close to it | yellow is what counts now, the dashed line is the other possibility. Tap a fibre and press Tab to change it |
+| **Please confirm** | fibres that may have split myelin, and fibres with a narrow middle that were found as two halves and joined | yellow is what counts now, a dashed line is the other possibility. Tap a fibre and press Tab to change it |
 | **Doubtful axons** | axons that only one of the two AxonDeepSeg models found | yellow is counted and red is not, tap one to look closer and choose **Count** or **Not an axon** |
 | **Missed axons** | 3 random squares of the nerve | tap an axon that has no lines to add it |
 
@@ -177,6 +177,12 @@ Only the wrong ones need a click. When every page is approved you see a short su
 
 Tap a fibre to open it, then drag the inner or the outer line. The stretch that will move is drawn thicker before you press, and a longer pull
 bends a longer part. When you let go, the line snaps to the nearest edge, and holding Alt stops that. Zooming in makes every pull finer.
+
+You can also fix the fibres around it. Tap a nearby fibre and it opens where it is, and what you changed on the first one is saved. Approve or
+Esc brings you back to the one before.
+
+If your line goes around a second counted axon, for example the other half of a fibre with a narrow middle, that second axon is taken out of
+the count when you approve.
 
 To redraw a line, press **Draw**. Start on the line, draw the right edge and end on the same line, and only that stretch is replaced. Draw a
 full loop to replace the whole line. A drawn line is never moved to an edge, and the page goes back to dragging afterwards.
@@ -280,6 +286,7 @@ Do not measure the g-ratio from the `seg` pictures. They still contain false axo
 | `median_axon_um` | median axon diameter of the green axons |
 | `median_g_under2um`, `median_g_2to4um`, `median_g_over4um` | median g-ratio per axon diameter |
 | `split_myelin` | fibres with a second dark ring around the first. They are orange until a person has confirmed them |
+| `joined` | fibres with a narrow middle that were found as two halves and joined. They are orange too |
 | `n_under2um`, `n_2to4um`, `n_over4um` | number of green axons behind each of those medians |
 | `too_thin_to_measure_well` | green axons with myelin under 0.7 um, where a light microscope reaches its limit |
 | `bundle` | whether the nerve edge was found automatically or drawn by you |
@@ -300,7 +307,7 @@ Do not measure the g-ratio from the `seg` pictures. They still contain false axo
 | `id` | number of the axon, the same as in the Fiji files |
 | `x`, `y` | position in pixels |
 | `status` | normal, check, cut by edge or blurry |
-| `why` | the reason for `check`, which is odd shape, grey core, odd g-ratio, unclear edge or split myelin |
+| `why` | the reason for `check`, which is odd shape, grey core, odd g-ratio, unclear edge, split myelin or narrow middle |
 | `axon_diameter_um` | diameter of a circle with the same area as the axon |
 | `fibre_diameter_um` | the same for the axon with its myelin |
 | `myelin_thickness_um` | half of the difference between the two |
@@ -315,6 +322,7 @@ Do not measure the g-ratio from the `seg` pictures. They still contain false axo
 | `image`, `nerve`, `reviewer` | real name, code and initials |
 | `approved`, `pages_done`, `pages` | how far the review has come, numbers stay empty until the nerve is approved |
 | `split_myelin` | fibres with a possible second ring of myelin. Compare it between genotypes |
+| `joined` | fibres that the script joined from two halves |
 | `script_axons` | automatic count |
 | `removed`, `added`, `reviewed_axons` | your changes and the count after them |
 | `axons_in_squares`, `script_in_squares` | axons in the 3 random squares after and before you looked for missed ones |
@@ -356,6 +364,8 @@ Do not measure the g-ratio from the `seg` pictures. They still contain false axo
 4. **Fill half-filled axons.** Where the model marked only part of an axon, the bright inside is followed up to the myelin.
 5. **Place the inner edge** halfway between the brightness of the axon and that of the myelin. A thin end is dimmer than the rest of the axon,
    so it is judged against its own surroundings and followed when it is narrow, points away from the axon and is dark all round.
+   Two halves of a fibre with a narrow middle are joined when they lie within 3 pixels of each other, the way between them is bright, and
+   both are about equally bright. They are marked `narrow middle` for a person to confirm.
 6. **Place the outer edge.** Rays run outward from the axon to the first real step from dark to light. Fibres that touch are separated along
    the lighter seam between them.
 7. **Follow corners, tails and folds.** Fibres are often not round, so dark myelin that the rays missed is added when it is joined to the
@@ -402,7 +412,7 @@ harder.
 | 2 to 4 um | 72 | -0.014 |
 | over 4 um | 89 | -0.001 |
 
-**Angular fibres**, drawn with corners, tails and touching neighbours. Of these, 7% of the outlines on white tissue and 2% on grey tissue
+**Angular fibres**, drawn with corners, tails and touching neighbours. Of these, 6% of the outlines on white tissue and 2% on grey tissue
 were more than 10% too small, and none were more than 10% too big.
 
 **The snap in the review page** was tested on real nerves by pulling correct lines 2 pixels away. They came back to within 1 to 3% of the
@@ -412,6 +422,9 @@ original area.
 closer to the hand-drawn axon, and the third has an end that is too faint. On six real images 2 to 6% of the axons became longer and the median
 g-ratio of all axons moved by 0.002 at most. The same fibres photographed twice agreed as well as before in one pair of images and very
 slightly less in the other (standard deviation 0.039 instead of 0.038). In a random sample of 42 of them most were real ends and some were small faint stubs.
+
+**Narrow middles** were tuned on two fibres that a person had joined. In 13 images 78 fibres were joined, 1 to 16 per image, and all but a
+handful looked right.
 
 **Split myelin** was tuned on two fibres that a person had fixed, so it still needs an independent test. In 18 images 0.1 to 5% of the fibres
 were marked. Most of the clear ones looked right, and the less clear ones are a mix of real layers and tissue that only looks like it. A
@@ -446,7 +459,7 @@ What is still missing is a comparison with blind hand tracing on animals that we
 
 A sentence for the methods section could read
 
-> Axons were counted and g-ratios measured with AxonProof (version 1.7), which builds on AxonDeepSeg. A reviewer blinded to genotype checked
+> Axons were counted and g-ratios measured with AxonProof (version 1.8), which builds on AxonDeepSeg. A reviewer blinded to genotype checked
 > a random sample of 120 fibres, all axons on which two models disagreed, and three random fields per nerve.
 
 ## Reproducing a result

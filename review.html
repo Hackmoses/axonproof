@@ -86,6 +86,7 @@ const MARK = css('--mark'), OFF = css('--off'), ADDED = css('--added')
 let all, screen = 'grid', hidden = false, busy = false      // screens: grid, map (one square or the whole nerve), edit, look (an axon only the second model has), end, trace
 let view = { x: 0, y: 0, k: 1 }                             // image point in the middle of the canvas, and zoom
 let nerve, image, data, page = 0, whole = false, fibre = 0  // what is on screen
+let earlier = []                                              // fibres to come back to after fixing a nearby one
 let seen = null, far = false                                // the axon looked at, and whether it is shown in the whole nerve
 let one = null, from = null, grab = null                    // the fibre being fixed, where to return to, the line being dragged
 let undo = [], strokes = [], inner = null, pen = null, drag = null, hover = null
@@ -140,15 +141,22 @@ async function openNerve(code, at) {
 function openPage(i) { page = i; whole = false; hover = null; go(data.pages[i].kind === 'square' ? 'map' : 'grid'); if (screen === 'map') fit(); else draw(); clock(i) }
 function openEnd() { page = data.pages.length; whole = false; go('end') }
 function openWhole() { whole = true; go('map'); fit() }
-function openOne(id) {
+function openOne(id, stay) {
   const a = data.axon[id], l = data.lines[id] || a
-  if (screen !== 'look') from = { screen, whole, view: { ...view } }
+  if (!stay && screen !== 'look') { from = { screen, whole, view: { ...view } }; earlier = [] }
   one = { id, inner: dense(l.inner), outer: dense(l.outer), other: a.other && dense(a.other), changed: false, steps: [], draw: false }
-  go('edit'); fit()
+  go('edit'); stay && view.k >= 1.5 ? draw() : fit()
 }
-function openLook(id) { from = { screen, whole, view: { ...view } }; seen = id; go('look'); fit() }
+function openLook(id) { earlier = []; from = { screen, whole, view: { ...view } }; seen = id; go('look'); fit() }
 const openTile = id => model(id) ? openLook(id) : openOne(id)
-function closeOne() { const f = from; one = seen = null; whole = f.whole; view = f.view; go(f.screen); draw() }
+async function openNear(id) {                               // a nearby fibre, without going back to the page and without moving the picture
+  const now = one?.id ?? seen
+  if (one?.changed && !await keepLines()) return
+  earlier.push(now); one = seen = null; openOne(id, true)
+}
+function closeOne() {
+  if (earlier.length) { const id = earlier.pop(); one = seen = null; if (!model(id)) return openOne(id, true); seen = id; go('look'); return draw() }
+  const f = from; one = seen = null; whole = f.whole; view = f.view; go(f.screen); draw() }
 async function openFibre(i) {
   const code = all.fibres[i].nerve, picked = await picture(code)
   image = picked; nerve = all.nerves.find(n => n.code === code); fibre = i; strokes = []; inner = null; go('trace'); fit()
@@ -156,7 +164,7 @@ async function openFibre(i) {
 function go(s) { screen = s; far = false; document.body.dataset.screen = s; hidden = false; $('hide').setAttribute('aria-pressed', false); $('finished').hidden = s !== 'end'; say(''); show() }
 
 // ---- labels
-const WORDS = { lines: ['Lines', 'Tap a fibre whose lines miss the edge, then approve the page'], split: ['Split myelin', 'Does the myelin end at the yellow or at the dashed line? Tap a fibre to change it, then approve the page'], doubt: ['Doubtful axons', 'Yellow is counted, red is not. Tap one to look closer, or point at it and press C to switch'], square: ['Missed axons', 'Tap an axon without lines to add it. Tap a line to fix or remove it'] }
+const WORDS = { lines: ['Lines', 'Tap a fibre whose lines miss the edge, then approve the page'], split: ['Please confirm', 'Split myelin, or one fibre with a narrow middle. Does the yellow line go around all of it? Tap one to change it'], doubt: ['Doubtful axons', 'Yellow is counted, red is not. Tap one to look closer, or point at it and press C to switch'], square: ['Missed axons', 'Tap an axon without lines to add it. Tap a line to fix or remove it'] }
 function show() {
   const t = screen === 'trace', b = (x, k) => `${x} <kbd>${k}</kbd>`
   $('check').setAttribute('aria-pressed', !t); $('trace').setAttribute('aria-pressed', t); $('modes').hidden = !all.fibres.length; $('skip').value = ''
@@ -169,7 +177,7 @@ function show() {
   } else if (screen === 'edit') {
     $('where').textContent = data.bad.has(one.id) ? 'Rejected lines' : data.lines[one.id] ? 'Fixed by you' : ''
     $('draw').setAttribute('aria-pressed', one.draw)
-    $('hint').textContent = one.draw ? 'Draw from a line back to the same line, or a full loop' : one.other ? 'Drag a line, or press Tab for the dashed one' : 'Drag a line. Hold Alt for no snap'
+    $('hint').textContent = one.draw ? 'Draw from a line back to the same line, or a full loop' : one.other ? 'Drag a line, or press Tab for the dashed one' : 'Drag a line, or tap a nearby fibre to fix that one'
     $('other').disabled = !one.other; $('go').innerHTML = b(data.removed.has(one.id) ? 'Count' : 'Approve', 'Space')
   } else if (screen === 'look') {
     $('where').textContent = counted(seen) ? 'Counted' : 'Not counted'; $('hint').textContent = 'Only the second model saw this one. Is it an axon?'; $('go').innerHTML = b('Count', 'Space')
@@ -414,12 +422,20 @@ function tapMap(p) {
   const used = Object.keys(data.added).concat(undo.map(u => u[1])).map(k => +(/^n(\d+)$/.exec(k) || [0, 0])[1])
   return choose('add', 'n' + (1 + Math.max(0, ...used)), { x: p[0], y: p[1] })
 }
+const nearby = p => { const a = data.axons.filter(a => !model(a.id) && a.id !== (one?.id ?? seen) && Math.hypot(a.x - p[0], a.y - p[1]) < 150), l = a => data.lines[a.id] || a; return (a.find(a => within(p, l(a).inner)) || a.find(a => within(p, l(a).outer)))?.id }
+async function keepLines() {                                // save the lines, and stop counting an axon that they now go around
+  const id = one.id, { inner, outer } = one
+  if (!await set('lines', id, { inner, outer })) return false
+  one.changed = false
+  for (const a of data.axons) if (a.id !== id && !model(a.id) && counted(a.id) && Math.hypot(a.x - data.axon[id].x, a.y - data.axon[id].y) < 150 && within([a.x, a.y], outer)) { if (!await choose('remove', a.id)) return false }
+  return true
+}
 async function approve() {
   if (busy) return
   if (screen === 'trace') return approveTrace()
   if (screen === 'edit') {
     const id = one.id
-    if (one.changed && !await set('lines', id, { inner: one.inner, outer: one.outer })) return
+    if (one.changed && !await keepLines()) return
     if (data.bad.has(id) && !await set('good_outline', id) || data.removed.has(id) && !await set('keep', id)) return
     return closeOne()
   }
@@ -500,7 +516,7 @@ canvas.onpointermove = e => {
   }
   const h = screen === 'grid' ? tile(e) : screen === 'map' && data ? (inside(...p) ? under(p) : undefined) : screen === 'edit' ? target(p) || undefined : undefined
   if (h !== hover) { hover = h; draw() }
-  canvas.style.cursor = screen === 'grid' ? (h ? 'pointer' : 'default') : screen === 'look' ? 'move' : screen === 'edit' && !one.draw ? (h ? 'grab' : 'move') : 'crosshair'
+  canvas.style.cursor = screen === 'grid' ? (h ? 'pointer' : 'default') : !h && (screen === 'edit' && !one.draw || screen === 'look') && nearby(p) ? 'pointer' : screen === 'look' ? 'move' : screen === 'edit' && !one.draw ? (h ? 'grab' : 'move') : 'crosshair'
 }
 canvas.onpointerup = e => {
   const tapped = drag && !drag.moved, drawn = screen === 'edit' && pen; drag = pen = null
@@ -509,6 +525,7 @@ canvas.onpointerup = e => {
   if (busy) return
   if (screen === 'grid') { const id = tile(e); if (id) openTile(id) }
   else if (screen === 'map' && tapped) tapMap(toImage(e))
+  else if ((screen === 'edit' && !one.draw || screen === 'look') && tapped) { const id = nearby(toImage(e)); if (id) openNear(id) }
 }
 canvas.onpointercancel = () => { if (grab) { one[grab.part] = grab.start; one.steps.pop() } grab = pen = drag = null; draw() }
 canvas.onwheel = e => { e.preventDefault(); if (screen === 'grid') { const id = tile(e); if ((e.ctrlKey || e.metaKey) && e.deltaY < 0 && id) openTile(id); return } if (e.ctrlKey || e.metaKey) zoom(Math.exp(-e.deltaY / 120), toImage(e)); else { view.x += e.deltaX / view.k; view.y += e.deltaY / view.k; draw() } }

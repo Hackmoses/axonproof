@@ -7,6 +7,7 @@ Agree on these before anyone opens the images, and do not change them during a s
   Pale axons and axons with thin myelin count too.
 - **It is not an axon** if it is dirt, a blood vessel, a grey cell body, a gap between fibres, or a second mark on the same axon.
 - **Fix the lines** if you can see at normal size that a line misses the real edge. Do not polish lines that are already right.
+- **A fibre with a narrow middle is one fibre** if the same myelin goes around both halves. The line goes around all of it.
 - **Split myelin counts as myelin.** If there is a grey or pale gap and then a dark ring again, the outer line goes around the second ring.
 - **Grey without a dark ring behind it is not myelin.** It is Schwann cell cytoplasm and stays outside the line.
 - **Reject the lines** only if the edge cannot be seen. The axon stays in the count and leaves the g-ratio.
