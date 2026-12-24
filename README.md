@@ -38,13 +38,31 @@ Double-click **AxonProof** on your Desktop, or type `axonproof` in Terminal or P
 
 ![The start screen with a list of images and what was found about each](docs/start.png)
 
-1. **Choose folder.** One folder per study, with the raw microscope files in it.
-2. **Measure.** You can leave it running with 50 images. Blurry, overexposed and repeated images are found and left out of the review.
+1. **Choose folder.** One main folder per study, with the raw microscope files in it. Make a folder for every strain and batch inside it if you
+   like. AxonProof finds the images in all of them and remembers the main folder.
+2. **Measure.** You can leave it running with 50 images, and the screen shows how far it is. Click an image to look at it. Blurry, overexposed and repeated images are found and left out of the review.
 3. **Start review.** Look at every fibre and fix the lines that miss the edge. Plan 10 to 20 minutes per nerve. You can stop and carry on
    later.
 4. **Make report.** The numbers before and after your check, per nerve, and per mouse if you filled in the mouse, genotype and age.
 
-Several people can review the same study. Each one uses their own initials, on the same computer or on a copy of the study folder.
+```
+Main folder/              you choose this one, once
+├── WT/
+│   ├── Batch 1/
+│   └── Batch 2/
+├── C3 het/
+└── AxonProof/            made by AxonProof
+    ├── summary.csv       one row per image
+    ├── pictures/         every image with its lines
+    ├── masks/            myelin grey, axon white
+    ├── tables/           one row per axon
+    └── review/           decisions and report
+```
+
+Keep all strains in one main folder. The review mixes them and hides the names, and that only works when they are together.
+
+When you start a review it asks for your name, which is optional. Several people can review the same study, each under their own name, on the
+same computer or on a copy of the main folder.
 
 You can also work without the start screen.
 

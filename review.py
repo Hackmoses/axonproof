@@ -10,7 +10,7 @@ import numpy as np
 from roifile import ImagejRoi
 from scipy import ndimage as ndi
 from skimage import draw, io, measure
-from nerve import HERE, VERSION, read_rois
+from nerve import HERE, SAME, VERSION, home, read_rois
 
 RES, OUT = os.path.join(HERE, 'results'), os.path.join(HERE, 'review')
 SIZES, TILE = ((0, 2), (2, 4), (4, 99)), 205  # um classes; review square in px (about 44 um)
@@ -25,7 +25,14 @@ SKIP = {'blurry', 'cut or folded', 'not a fibre'}
 def use(base):
     """Work on this study folder."""
     global RES, OUT
-    RES, OUT = os.path.join(base, 'results'), os.path.join(base, 'review')
+    RES, OUT = (os.path.join(home(base), f) for f in ('results', 'review'))
+
+
+def named(who):
+    """A person's name as it is used in the file name of the decisions."""
+    who = ' '.join(str(who).split()) or 'No name'
+    if len(who) > 40 or re.search(r'[^\w .\'-]', who) or who[0] == '.': raise ValueError('A name can have letters, numbers and spaces, 40 at most')
+    return who
 
 
 def measurement(path):
@@ -124,7 +131,7 @@ class Study:
         if not os.path.exists(os.path.join(RES, 'summary.csv')): sys.exit('Nothing measured yet. Measure the images first')
         rows = rows_of(os.path.join(RES, 'summary.csv')); yes = chosen(rows); self.left_out = [n for n, y in yes.items() if not y]; rows = [r for r in rows if yes[r['image']]]
         if not rows: sys.exit('No usable image to review')
-        old = [r['image'] for r in rows if r.get('version') != VERSION or not os.path.exists(os.path.join(RES, r['image'], r['image'] + '_doubtful.json'))]
+        old = [r['image'] for r in rows if r.get('version') not in SAME or not os.path.exists(os.path.join(RES, r['image'], r['image'] + '_doubtful.json'))]
         if old: sys.exit('Measured with an older version. Measure again: ' + ', '.join(old))
         path = os.path.join(OUT, 'key_do_not_open.json'); key = {'codes': {}, 'trace': {}}
         if os.path.exists(path):
@@ -307,7 +314,7 @@ def approved(n, st, who, polys, change):
 
 
 def mice():
-    """The mouse, genotype and age a person entered for each image, from mice.csv in the study folder."""
+    """The mouse, genotype and age a person entered for each image, from mice.csv next to the results."""
     path = os.path.join(os.path.dirname(OUT), 'mice.csv')
     return {r['image']: r for r in rows_of(path)} if os.path.exists(path) else {}
 
@@ -328,7 +335,7 @@ def per_mouse(counts):
 
 
 def report():
-    files = sorted(f[10:-4] for f in os.listdir(OUT) if re.fullmatch(r'decisions_\w+\.csv', f)) if os.path.isdir(OUT) else []
+    files = sorted(f[10:-4] for f in os.listdir(OUT) if re.fullmatch(r'decisions_.+\.csv', f)) if os.path.isdir(OUT) else []
     if not files: sys.exit('No decisions yet. Review a nerve first')
     counts, traced = [], []; same = {r['image']: r.get('shares_fibres_with', '') for r in rows_of(os.path.join(RES, 'summary.csv'))}
     for who in files:
@@ -434,8 +441,8 @@ def main():
     if a.test: return test()
     use(os.path.abspath(a.folder))
     if a.report: return report()
-    who = (a.reviewer or input('Your initials: ')).strip().upper()
-    if not re.fullmatch(r'[A-Z0-9]{1,8}', who): sys.exit('Initials can only be letters and numbers, 8 at most')
+    try: who = named(a.reviewer or input('Your name (optional): '))
+    except ValueError as e: sys.exit(str(e))
     study = Study(who, a.trace)
     if study.left_out: print('Left out, blurry, overexposed or the same area as another image: ' + ', '.join(study.left_out))
     try: srv = serve(study, a.port)

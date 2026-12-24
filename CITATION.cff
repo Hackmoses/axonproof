@@ -3,7 +3,7 @@ message: If you use this software, please cite it together with AxonDeepSeg.
 title: "AxonProof: axon counts and g-ratios from toluidine blue nerve sections, checked by a person"
 abstract: Axon counts and g-ratios from 60x toluidine blue nerve sections, with blinded human review.
 type: software
-version: 2.0
+version: 2.1
 license: MIT
 authors:
   - alias: Hackmoses

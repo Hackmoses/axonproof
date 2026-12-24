@@ -2,7 +2,7 @@ env/
 /images/
 results/
 review/
-example/results/
+AxonProof/
 __pycache__/
 .DS_Store
 axondeepseg.log

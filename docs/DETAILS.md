@@ -18,11 +18,20 @@ The [front page](../README.md) says how to install and use it. This page explain
 
 ## Step 1, measure
 
-Put the raw microscope files (`.ome.tif`, `.tif`, `.tiff` or `.png`) of a study into one folder and give every file its own name. Choose that
-folder on the start screen and press **Measure**, or type `axonproof measure FOLDER`.
+Put the raw microscope files (`.ome.tif`, `.tif`, `.tiff` or `.png`) of a study into one main folder. Choose it on the start screen and press
+**Measure**, or type `axonproof measure FOLDER`.
 
-You can measure 50 files at once. Up to three are measured at the same time. Images that are already finished are skipped, so when you add
-new ones later, or stop halfway, only the rest is done.
+**Folders inside it.** Make as many as you like, for strains, batches or both. All images in them are found. An image is called after its
+folders, so `WT/Batch 1/003.tif` becomes `WT_Batch 1_003`, and equal file names in two folders stay apart. The first folder is filled in as
+the genotype, and you can change it. If you rename or move an image it counts as a new one, so decide on the folders before you review.
+
+**A new batch.** Put its folder into the main folder and go back to the start screen. Images that are already finished are skipped, also when you
+stopped halfway, so only the new ones are measured.
+
+**Another study.** Press **Choose folder** at any time, except while it is measuring. Every study keeps its own results, and **Recent folders**
+takes you back.
+
+You can measure 50 images at once. Up to four are measured at the same time.
 
 **Good images make the biggest difference.**
 
@@ -36,7 +45,8 @@ Terminal it is `axonproof measure FOLDER --pixel 0.21667`.
 
 ### Looking at the result
 
-Open `results/NAME/NAME_overlay.png` for each image. The colours mean
+Click an image on the start screen, or press **Open results** and look in `pictures`. The picture comes with its name, so somebody who will
+review should not study the pictures before. The colours mean
 
 | Colour | Meaning | Counted | In the g-ratio |
 |---|---|---|---|
@@ -52,7 +62,7 @@ Open `results/NAME/NAME_overlay.png` for each image. The colours mean
 
 ### Warnings
 
-The `warning` column in `results/summary.csv` is empty for a usable image.
+The `warning` column in `summary.csv` is empty for a usable image.
 
 | Warning | What it means | What to do |
 |---|---|---|
@@ -68,15 +78,15 @@ that show the same fibres only the best one is kept. Tick or untick a box to cho
 
 ### Mice
 
-Type the mouse, genotype and age of each image into the table. They are saved in `mice.csv` in the study folder, which you can also fill in
-with Excel. The review pages never show them.
+Type the mouse, genotype and age of each image into the table. They are saved in `mice.csv` in the folder `AxonProof`, which you
+can also fill in with Excel. The review pages never show them.
 
 ## Step 2, review
 
 Read [RULES.md](../RULES.md) first and agree on the rules with everybody who will review. Then press **Start review**, or type
 `axonproof review FOLDER`.
 
-Your initials keep your decisions apart from those of other reviewers. Keep the Terminal window open while you work. Nerves come one at a time
+It asks for your name, which keeps your decisions apart from those of other reviewers. You can leave it empty if you are the only one. Keep the Terminal window open while you work. Nerves come one at a time
 under codes such as Nerve 07, and each one has about 10 pages.
 
 | Pages | What you see | What you do |
@@ -157,7 +167,7 @@ Fixing a line starts from the script's line, so it cannot prove that the script 
 axonproof review FOLDER --trace NAME NAME
 ```
 
-Name at least one image per genotype, exactly as it is called in the `results` folder. You then trace 30 fibres in each image, mixed together
+Name at least one image per genotype, exactly as it is called on the start screen. You then trace 30 fibres in each image, mixed together
 and without seeing any outline. Draw around the inner edge of the dark ring and press Enter, then draw around the outer edge and press Enter.
 
 ![A fibre ready for blind tracing, with a dot in the middle](trace.png)
@@ -168,40 +178,47 @@ The report then compares the two and prints the mean difference with its 95% con
 ## Where everything is stored
 
 ```
-your study folder/
-├── your images                     never changed, they may also be in a folder called images
-├── mice.csv                        mouse, genotype and age of each image
-├── results/                        made when you measure
-│   ├── summary.csv                 one row per image
-│   └── NAME/                       one folder per image
-│       ├── NAME_overlay.png        picture with the lines
-│       ├── NAME_fibres.csv         one row per axon
-│       ├── NAME_axons.zip          inner lines, open in Fiji
-│       ├── NAME_outer.zip          outer lines, open in Fiji
-│       ├── NAME_other.zip          second suggestions for unclear edges
-│       ├── NAME_doubtful.json      axons only one model found
-│       ├── NAME_region.png         the area counted as nerve
-│       ├── NAME_seg-axon.png       raw AxonDeepSeg output, axons
-│       ├── NAME_seg-myelin.png     raw AxonDeepSeg output, myelin
-│       └── second/                 output of the second AxonDeepSeg model
-└── review/                         made when you review
-    ├── decisions_INITIALS.csv      every decision, one line each
-    ├── key_do_not_open.json        which code is which image
-    ├── left_out.json               images you ticked or unticked yourself
-    ├── report.csv                  one row per nerve and reviewer
-    ├── per_mouse.csv               one row per mouse
-    ├── per_group.csv               mean and standard deviation per genotype and age
-    ├── traced_fibres.csv           blind tracing against the script
-    └── approved/NAME/              lines and fibres after the review
+your main folder/
+├── your images and folders         never changed
+└── AxonProof/
+    ├── summary.csv                 one row per image
+    ├── pictures/NAME.png           image with the lines
+    ├── masks/NAME.png              0 outside, 127 myelin, 255 axon, from the lines of the script
+    ├── tables/NAME.csv             one row per axon
+    ├── mice.csv                    mouse, genotype and age of each image
+    ├── review/                     made when you review
+    │   ├── decisions_YOUR NAME.csv every decision, one line each
+    │   ├── key_do_not_open.json    which code is which image
+    │   ├── left_out.json           images you ticked or unticked yourself
+    │   ├── report.csv              one row per nerve and reviewer
+    │   ├── per_mouse.csv           one row per mouse
+    │   ├── per_group.csv           mean and standard deviation per genotype and age
+    │   ├── traced_fibres.csv       blind tracing against the script
+    │   └── approved/NAME/          lines and fibres after the review
+    └── results/                    working files, one folder per image
+        ├── last_run.txt            what the last measurement said
+        └── NAME/
+            ├── NAME_axons.zip      inner lines, open in Fiji
+            ├── NAME_outer.zip      outer lines, open in Fiji
+            ├── NAME_other.zip      second suggestions for unclear edges
+            ├── NAME_doubtful.json  axons only one model found
+            ├── NAME_region.png     the area counted as nerve
+            ├── NAME_seg-axon.png   raw AxonDeepSeg output, axons
+            ├── NAME_seg-myelin.png raw AxonDeepSeg output, myelin
+            └── second/             output of the second AxonDeepSeg model
 ```
 
-The program is in another folder, called `axonproof`, so an update never touches your study. To back up a study, copy its folder.
+`pictures`, `masks`, `tables` and `summary.csv` are copies for you and are written again after every measurement. Change nothing in `results`.
+
+Studies measured before version 2.1 have `results` and `review` straight in the study folder. AxonProof goes on using them there.
+
+The program is in another folder, called `axonproof`, so an update never touches your study. To back up a study, copy its main folder.
 
 Do not measure the g-ratio from the `seg` pictures. They still contain false axons and fibres that are stuck together.
 
 ## Every column explained
 
-<details><summary><b>results/summary.csv</b>, one row per image</summary>
+<details><summary><b>summary.csv</b>, one row per image</summary>
 
 | Column | Meaning |
 |---|---|
@@ -226,7 +243,7 @@ Do not measure the g-ratio from the `seg` pictures. They still contain false axo
 
 </details>
 
-<details><summary><b>results/NAME/NAME_fibres.csv</b>, one row per axon</summary>
+<details><summary><b>tables/NAME.csv</b>, one row per axon</summary>
 
 | Column | Meaning |
 |---|---|
@@ -245,7 +262,7 @@ Do not measure the g-ratio from the `seg` pictures. They still contain false axo
 
 | Column | Meaning |
 |---|---|
-| `image`, `nerve`, `reviewer` | real name, code and initials |
+| `image`, `nerve`, `reviewer` | real name, code and name of the person |
 | `approved`, `pages_done`, `pages` | how far the review has come, numbers stay empty until the nerve is approved |
 | `split_myelin` | fibres with a possible second ring of myelin. Compare it between genotypes |
 | `joined` | fibres that the script joined from two halves |
@@ -383,7 +400,7 @@ What is still missing is a comparison with blind hand tracing on animals that we
 
 A sentence for the methods section could read
 
-> Axons were counted and g-ratios measured with AxonProof (version 2.0), which builds on AxonDeepSeg. A reviewer blinded to genotype checked
+> Axons were counted and g-ratios measured with AxonProof (version 2.1), which builds on AxonDeepSeg. A reviewer blinded to genotype checked
 > a random sample of 120 fibres, all axons on which two models disagreed, and three random fields per nerve.
 
 ## Reproducing a result
@@ -408,6 +425,7 @@ A sentence for the methods section could read
 | `No pixel size in the file` | Type the size in um into the field that appears, and press **Measure** |
 | `Measured with an older version` | Press **Measure** before the review |
 | `EXAMPLE DIFFERS` | Your computer gives other numbers. Please open an issue with the full text |
+| `This computer does not let AxonProof use ...` | On a Mac, open System Settings, Privacy & Security, Files and Folders, and switch the folder on for Terminal. Choosing a folder does not always give this permission. On Windows, choose a folder you can write in |
 | The page says `Not saved` | The Terminal window was closed. Open AxonProof again, everything before that is safe |
 | The browser does not open | Copy the address from Terminal, which looks like `http://127.0.0.1:8764` |
 | Many real axons are red | The image is probably blurry, pale or overexposed. Check the `warning` column |
@@ -416,7 +434,7 @@ A sentence for the methods section could read
 
 You normally do not need this.
 
-- **Nerve edge.** Open `results/NAME/NAME.png`, draw around the nerve, and save it with File > Save As > Selection... as `region.roi` in the
+- **Nerve edge.** Open `AxonProof/results/NAME/NAME.png`, draw around the nerve, and save it with File > Save As > Selection... as `region.roi` in the
   same folder.
 - **Axons.** Drag `NAME_axons.zip` onto the Fiji window, edit the outlines in the ROI Manager, and save all of them as `axons_fixed.zip` in
   the same folder.
@@ -447,7 +465,7 @@ axonproof example           # the whole way from image to numbers
 
 `python` is the one in `env/bin`, or `env\Scripts` on Windows.
 
-When a measurement rule changes, raise `VERSION` in `nerve.py` and in `CITATION.cff`, and refresh `example/expected.csv`. The review page
+When a measurement rule changes, raise `VERSION` in `nerve.py` and in `CITATION.cff`, leave only the new version in `SAME`, and refresh `example/expected.csv`. The review page
 only answers to your own computer and refuses requests from other websites.
 
 Bug reports are welcome as an issue. Please include the version, the full text from Terminal and, if you may share it, the image.
