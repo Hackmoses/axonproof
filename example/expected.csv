@@ -1,2 +1,2 @@
 image,axons,normal,check,cut_by_edge,split_myelin,joined,median_g,mean_g,sd_g,median_axon_um,median_g_under2um,median_g_2to4um,median_g_over4um,n_under2um,n_2to4um,n_over4um,too_thin_to_measure_well,bundle,axons_per_mm2,blurry,overexposed_percent,warning,corrected_by_you,automatic_vs_you,pixel_um,version,shares_fibres_with
-drawn_nerve,205,197,0,8,0,0,0.598,0.6,0.083,3.307,0.5,0.574,0.674,47,61,89,24,automatic,15596,0,0,,no,,0.21667,1.8,
+drawn_nerve,205,197,0,8,0,0,0.598,0.6,0.083,3.307,0.5,0.574,0.674,47,61,89,24,automatic,15596,0,0,,no,,0.21667,1.9,

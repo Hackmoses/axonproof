@@ -175,8 +175,8 @@ Only the wrong ones need a click. When every page is approved you see a short su
 
 ![One fibre opened for fixing](docs/fix.png)
 
-Tap a fibre to open it, then drag the inner or the outer line. The stretch that will move is drawn thicker before you press, and a longer pull
-bends a longer part. When you let go, the line snaps to the nearest edge, and holding Alt stops that. Zooming in makes every pull finer.
+Tap a fibre to open it, then drag the inner or the outer line. Only the short stretch that is drawn thicker moves, and it stays exactly where
+you leave it. The [ and ] keys make that stretch shorter or longer, and zooming in makes every pull finer.
 
 You can also fix the fibres around it. Tap a nearby fibre and it opens where it is, and what you changed on the first one is saved. Approve or
 Esc brings you back to the one before.
@@ -195,6 +195,7 @@ Where the script was unsure it also offers a second outline as a dashed white li
 | Reject lines | X | the edge cannot be seen, so the axon stays in the count and leaves the g-ratio |
 | Not an axon | N | remove it from the count |
 | Draw | D | redraw part of a line, or all of it |
+| Shorter or longer pull | [ and ] | how much of the line moves with a drag |
 | Other outline | Tab | use the second suggestion |
 | Undo | Z | take back the last step |
 | Hide lines | H | hide the lines while you hold the key |
@@ -370,7 +371,8 @@ Do not measure the g-ratio from the `seg` pictures. They still contain false axo
    the lighter seam between them.
 7. **Follow corners, tails and folds.** Fibres are often not round, so dark myelin that the rays missed is added when it is joined to the
    fibre. When the edge cannot be told, the fibre is marked `unclear edge` and stays out of the g-ratio.
-   Pale dots, cracks and small pockets inside the myelin are filled, unless they are as light as white tissue.
+   Pale dots, cracks and small pockets inside the myelin are filled, unless they are as light as white tissue. A narrow strip that runs more
+   than 1.4 times the usual myelin thickness away from the axon is taken for tissue between two fibres and cut off.
 8. **Look for split myelin.** Myelin can have a grey or pale gap between its layers. If it gets dark again within about 2.6 um, and that
    second ring goes at least 70% of the way round, the outer edge moves to its far side. If it goes 45 to 70% of the way round, the edge
    stays and the larger outline is offered. Both are marked `split myelin` for a person to confirm. Grey without a dark ring behind it is
@@ -412,11 +414,8 @@ harder.
 | 2 to 4 um | 72 | -0.014 |
 | over 4 um | 89 | -0.001 |
 
-**Angular fibres**, drawn with corners, tails and touching neighbours. Of these, 6% of the outlines on white tissue and 2% on grey tissue
+**Angular fibres**, drawn with corners, tails and touching neighbours. Of these, 8% of the outlines on white tissue and 2% on grey tissue
 were more than 10% too small, and none were more than 10% too big.
-
-**The snap in the review page** was tested on real nerves by pulling correct lines 2 pixels away. They came back to within 1 to 3% of the
-original area.
 
 **Thin ends of axons** were tuned on three fibres that a person had fixed, so those are not an independent test. Two of the three now come
 closer to the hand-drawn axon, and the third has an end that is too faint. On six real images 2 to 6% of the axons became longer and the median
@@ -459,7 +458,7 @@ What is still missing is a comparison with blind hand tracing on animals that we
 
 A sentence for the methods section could read
 
-> Axons were counted and g-ratios measured with AxonProof (version 1.8), which builds on AxonDeepSeg. A reviewer blinded to genotype checked
+> Axons were counted and g-ratios measured with AxonProof (version 1.9), which builds on AxonDeepSeg. A reviewer blinded to genotype checked
 > a random sample of 120 fibres, all axons on which two models disagreed, and three random fields per nerve.
 
 ## Reproducing a result

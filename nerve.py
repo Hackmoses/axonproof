@@ -13,7 +13,7 @@ from scipy import fft, ndimage as ndi
 from scipy.spatial import cKDTree
 from skimage import draw, filters, io, measure, morphology, segmentation
 
-VERSION = '1.8'  # raise it whenever a measurement rule changes; do not mix versions in one study
+VERSION = '1.9'  # raise it whenever a measurement rule changes; do not mix versions in one study
 HERE = os.path.dirname(os.path.abspath(__file__))
 # AxonDeepSeg models, release r20240416: name, folder, sha256. The first one is measured, the second only points out doubtful axons.
 MODELS = (('generalist', 'model_seg_generalist_light', 'bb5ca46db6727b90a31054b747be04aac6c69cae1efd0a308ff45c093d211ebb'),
@@ -220,6 +220,7 @@ def edges(img, lab, keep_axons=False):
         o |= ndi.binary_closing(np.pad(o, 7), structure=morphology.disk(6))[7:-7, 7:-7] & T & (fine[b] < dark[i] + 0.45 * C)  # a notch in dark myelin
         gap = ndi.binary_fill_holes(o) & grey & ~o
         if gap.sum() < .15 * o.sum(): o |= gap  # a small pocket in the myelin, not the inside of a curled fibre
+        o = no_spur(o, ax)
         outer[b][o] = i; other[b][alt] = i
         if vague: unclear[i] = 'unclear edge'
         if len(q): rays[i] = c, p, D, iy, ix, q + corner, far, k_near
@@ -270,6 +271,16 @@ def second_ring(p, D, free, dark, C):
     if len(i) < .3 * n: return D, 0
     full = np.interp(np.arange(n), np.r_[i - n, i, i + n], np.tile(far[i], 3))
     return ndi.median_filter(np.maximum(full, D), 9, mode='wrap'), (~np.isnan(far) | (D > full - 3)).mean()
+
+
+def no_spur(o, ax):
+    """Myelin is about equally thick all round. A narrow piece that runs much further out is tissue between two neighbours, not this fibre."""
+    k = 4; o, ax = np.pad(o, k), np.pad(ax, k); away = ndi.distance_transform_edt(~ax); usual = np.median(away[o & ~ndi.binary_erosion(o)])
+    thin = measure.label(o & ~ndi.binary_opening(o, structure=morphology.disk(3)) & (away > usual), connectivity=1); out = o.copy()
+    for p in measure.regionprops(thin):
+        q = tuple(p.coords.T)
+        if away[q].max() > 1.4 * usual: out[q] = False
+    lab = measure.label(out, connectivity=1); return (lab == lab[ax][0])[k:-k, k:-k]
 
 
 def complete(o, T, dim, half):
@@ -515,6 +526,9 @@ def test():
     tri = np.full((120, 120), 230.); tri[fibre | other] = 62; q = np.hypot(Y - 64, X - 60); tri[q < 11] = 205
     _, f, vague, _ = edges(np.clip(ndi.gaussian_filter(tri, 1), 0, 255), (q < 10).astype(int))
     assert .93 < (f > 0).sum() / fibre.sum() < 1.05 and not vague and not f[98, 60], ('corners', (f > 0).sum() / fibre.sum())
+    # a dark strip that runs from the fibre into the tissue is not myelin
+    q = np.hypot(Y - 60, X - 60); arm = np.where(q < 16, 62., 170.); arm[(abs(Y - 60) < 2.5) & (X > 60) & (X < 92)] = 62; arm[q < 9] = 205
+    a, f, *_ = edges(np.clip(ndi.gaussian_filter(arm, 1), 0, 255), (q < 9).astype(int)); assert .93 < (f > 0).sum() / (q < 16).sum() < 1.07, ('spur', (f > 0).sum() / (q < 16).sum())
     # one fibre with a narrow middle that was found as two axons, and two fibres that touch
     for gap, want in ((0, 1), (6, 2)):
         q = np.minimum(np.hypot(Y - 45, X - 60), np.hypot(Y - 77, X - 60)); bone = np.where(q < 15, 62., 230.); waist = (abs(X - 60) < 9) & (Y > 45) & (Y < 77)

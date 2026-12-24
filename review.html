@@ -177,7 +177,7 @@ function show() {
   } else if (screen === 'edit') {
     $('where').textContent = data.bad.has(one.id) ? 'Rejected lines' : data.lines[one.id] ? 'Fixed by you' : ''
     $('draw').setAttribute('aria-pressed', one.draw)
-    $('hint').textContent = one.draw ? 'Draw from a line back to the same line, or a full loop' : one.other ? 'Drag a line, or press Tab for the dashed one' : 'Drag a line, or tap a nearby fibre to fix that one'
+    $('hint').textContent = one.draw ? 'Draw from a line back to the same line, or a full loop' : one.other ? 'Drag a line, [ and ] set how much moves. Tab for the dashed one' : 'Drag a line, [ and ] set how much moves'
     $('other').disabled = !one.other; $('go').innerHTML = b(data.removed.has(one.id) ? 'Count' : 'Approve', 'Space')
   } else if (screen === 'look') {
     $('where').textContent = counted(seen) ? 'Counted' : 'Not counted'; $('hint').textContent = 'Only the second model saw this one. Is it an axon?'; $('go').innerHTML = b('Count', 'Space')
@@ -275,7 +275,7 @@ function drawOne(px) {
   const h = grab || !pen && hover?.part && hover
   if (h) {                                                  // the stretch that moves
     const p = one[h.part], w = grab ? grab.weight || weights(grab) : one.draw ? p.map(() => 1) : weights(h), n = p.length; ctx.lineWidth = 4 * px; ctx.beginPath()
-    p.forEach(([x, y], i) => { if (w[i] > .3) { ctx.moveTo(x, y); ctx.lineTo(...p[(i + 1) % n]) } }); ctx.stroke()
+    p.forEach(([x, y], i) => { if (w[i] > .05) { ctx.moveTo(x, y); ctx.lineTo(...p[(i + 1) % n]) } }); ctx.stroke()
   }
   if (pen) { ctx.strokeStyle = ADDED; ctx.lineWidth = 2.5 * px; trail(pen, false) }
 }
@@ -323,37 +323,19 @@ function target(p) {
   if (view.k < 1.5) return null                             // too small to fix here, so a drag moves the picture
   return nearest(p, 24)
 }
-function weights({ part, i }, pulled = 0) {            // how much each point follows the pull, by its distance along the line
-  const line = grab ? grab.start : one[part], n = line.length
+let grip = 26                                               // half the length that a small pull moves, in pixels on the screen
+function weights({ part, i }, pulled = 0) {                 // how much each point follows the pull, by its distance along the line. Beyond the grip nothing moves
+  const line = grab ? grab.start : one[part], n = line.length, w = Array(n).fill(0)
   const step = line.map(([x, y], j) => { const [u, v] = line[(j + 1) % n]; return Math.hypot(u - x, v - y) }), round = step.reduce((a, b) => a + b, 0)
-  const wide = Math.min(Math.max(34 / view.k, 1.2, .7 * pulled), round / 6), w = Array(n).fill(1)       // a longer pull bends a longer part
-  for (let k = 1, s = 0; k < n; k++) { s += step[(i + k - 1) % n]; w[(i + k) % n] = Math.exp(-(Math.min(s, round - s) ** 2) / 2 / wide / wide) }
+  const wide = Math.min(Math.max(grip / view.k, 1.5, grip / 26 * pulled), round / 4)      // as long to each side as the pull is far, or it would end in a spike
+  for (let k = 0, s = 0; k < n; s += step[(i + k) % n], k++) { const d = Math.min(s, round - s); if (d < wide) w[(i + k) % n] = (1 + Math.cos(Math.PI * d / wide)) / 2 }
   return w
 }
+const resize = f => { if (screen !== 'edit') return; grip = Math.min(120, Math.max(10, grip * f)); draw() }
 function pull(p) {
   const { start, at } = grab, dx = p[0] - at[0], dy = p[1] - at[1]
   const weight = grab.weight = weights(grab, Math.hypot(dx, dy))
   one[grab.part] = start.map(([x, y], i) => [x + dx * weight[i], y + dy * weight[i]])
-}
-let pixels = null
-function light(x, y) {                                      // brightness between pixels, 0 to 255
-  if (pixels?.of !== image) { const c = document.createElement('canvas'); c.width = image.naturalWidth; c.height = image.naturalHeight; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(image, 0, 0); pixels = { of: image, w: c.width, h: c.height, d: g.getImageData(0, 0, c.width, c.height).data } }
-  x = Math.min(Math.max(x - .5, 0), pixels.w - 1.001); y = Math.min(Math.max(y - .5, 0), pixels.h - 1.001)
-  const i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, at = (a, b) => pixels.d[4 * (b * pixels.w + a)]
-  return (at(i, j) * (1 - u) + at(i + 1, j) * u) * (1 - v) + (at(i, j + 1) * (1 - u) + at(i + 1, j + 1) * u) * v
-}
-function snap() {                                           // the moved part goes to the strongest edge within 2.5 px
-  const p = one[grab.part], n = p.length, sign = grab.part === 'inner' ? -1 : 1
-  let turn = 0; p.forEach(([x, y], i) => { const [u, v] = p[(i + 1) % n]; turn += x * v - u * y })
-  const normal = i => { const [a, b] = p[(i + 3) % n], [c, d] = p[(i - 3 + n) % n], l = Math.hypot(a - c, b - d) || 1; return turn > 0 ? [(b - d) / l, (c - a) / l] : [(d - b) / l, (a - c) / l] }
-  const shift = p.map(([x, y], i) => {
-    if (grab.weight[i] < .05) return 0
-    const [a, b] = normal(i); let best = 8, to = 0
-    for (let t = -2.5; t <= 2.5; t += .25) { const s = sign * (light(x + a * (t + .75), y + b * (t + .75)) - light(x + a * (t - .75), y + b * (t - .75))) * (1 - .12 * Math.abs(t)); if (s > best) { best = s; to = t } }
-    return to
-  })
-  const calm = shift.map((_, i) => { const q = []; for (let k = -4; k <= 4; k++) q.push(shift[(i + k + n) % n]); return q.sort((a, b) => a - b)[4] })
-  one[grab.part] = p.map(([x, y], i) => { let s = 0; for (let k = -2; k <= 2; k++) s += calm[(i + k + n) % n] / 5; s *= Math.min(1, 2 * grab.weight[i]); const [a, b] = normal(i); return [x + a * s, y + b * s] })
 }
 function start(p) {
   const hit = target(p); if (!hit) return false
@@ -362,7 +344,7 @@ function start(p) {
 }
 function release(e) {
   const p = toImage(e), moved = grab.start !== one[grab.part] && Math.hypot(p[0] - grab.at[0], p[1] - grab.at[1]) * view.k >= 3      // a press is not a pull
-  if (!moved) { one[grab.part] = grab.start; one.steps.pop() } else { if (!e.altKey) snap(); one[grab.part] = dense(one[grab.part]); one.changed = true }
+  if (!moved) { one[grab.part] = grab.start; one.steps.pop() } else { one[grab.part] = dense(one[grab.part]); one.changed = true }
   grab = null; draw()
 }
 const area = p => Math.abs(p.reduce((s, [x, y], i) => { const [u, v] = p[(i + 1) % p.length]; return s + x * v - u * y }, 0)) / 2
@@ -542,11 +524,10 @@ $('skip').onchange = async e => { const reason = e.target.value; e.target.blur()
 onkeydown = e => {
   if (e.metaKey && e.key !== 'z' || e.ctrlKey && e.key !== 'z' || e.target.tagName === 'SELECT') return
   const k = e.key.toLowerCase(), enter = screen === 'trace' || screen === 'end'
-  if (k === 'alt') return e.preventDefault()
   if (grab || pen) return e.preventDefault()                // let go of the line first
   if (k === 'h') { if (!e.repeat) hide(true); return }
   const act = { ' ': !enter && approve, enter: enter && approve, z: back, backspace: back, 0: near, '+': () => zoom(1.4), '=': () => zoom(1.4), '-': () => zoom(1 / 1.4), escape,
-    w: toWhole, x: reject, n: notAxon, d: pencil, c: screen === 'grid' && data.pages[page].kind === 'doubt' && hover && (() => toggle(hover)), tab: screen === 'edit' && !e.shiftKey && one.other && swap, arrowleft: () => move(-1), arrowright: () => move(1) }[k]
+    w: toWhole, x: reject, n: notAxon, d: pencil, '[': () => resize(1 / 1.3), ']': () => resize(1.3), c: screen === 'grid' && data.pages[page].kind === 'doubt' && hover && (() => toggle(hover)), tab: screen === 'edit' && !e.shiftKey && one.other && swap, arrowleft: () => move(-1), arrowright: () => move(1) }[k]
   if (act) { e.preventDefault(); if (!e.repeat || '+-='.includes(k)) act() } else if (k === ' ') e.preventDefault()
 }
 onkeyup = e => { if (e.key.toLowerCase() === 'h') hide(false) }
