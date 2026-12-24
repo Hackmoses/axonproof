@@ -52,6 +52,7 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crossh
   <select id="nerve" data-on="grid map edit look end" aria-label="Nerve"></select>
   <span id="where" aria-live="polite"></span>
   <span class="space"></span>
+  <button id="home" hidden>Start screen</button>
   <button id="whole" data-on="grid map end edit look">Whole nerve <kbd>W</kbd></button>
   <div class="group" data-on="map edit look trace">
     <button id="out" aria-label="Zoom out">−</button>
@@ -426,7 +427,7 @@ async function approve() {
     if (!nerve.approved) { if (!await save('approve_nerve', '')) return; nerve.approved = true }
     const next = all.nerves.find(n => !n.approved)
     if (next) return openNerve(next.code)
-    show(); $('finished').querySelector('h1').textContent = 'Every nerve is approved'; $('finished').querySelector('p').innerHTML = 'Press Ctrl+C in Terminal, then type <code>bash review.sh --report</code>'; return
+    show(); $('finished').querySelector('h1').textContent = 'Every nerve is approved'; $('finished').querySelector('p').innerHTML = all.home ? 'Go to the start screen to make the report' : 'Press Ctrl+C in Terminal, then type <code>axonproof report FOLDER</code>'; return
   }
   if (whole) return leaveWhole()
   if (!data.done.has(page)) { if (!await save('approve_page', page)) return; data.done.add(page); nerve.done.push(page) }
@@ -534,7 +535,7 @@ onkeyup = e => { if (e.key.toLowerCase() === 'h') hide(false) }
 new ResizeObserver(draw).observe(canvas);
 (async () => {
   try {
-    all = await load('/overview'); for (const n of all.nerves) $('nerve').add(new Option(n.code, n.code))
+    all = await load('/overview'); $('home').hidden = !all.home; $('home').onclick = () => { location = all.home }; for (const n of all.nerves) $('nerve').add(new Option(n.code, n.code))
     await begin(all.fibres.some(f => !f.done) ? 'trace' : 'check')
   } catch (e) { say(e.message) }
 })()

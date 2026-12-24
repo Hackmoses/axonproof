@@ -1,19 +1,20 @@
-"""Axon count and g-ratio for every image in images/. See README.md.
+"""Axon count and g-ratio for every image of a study. See README.md.
 
-bash run.sh                 measure everything (finished segmentations are reused)
-bash run.sh --pixel 0.2167  only if an image does not store its pixel size
-bash run.sh --test          self-check
-bash run.sh --example       full run on a drawn nerve with known answers
+axonproof measure FOLDER                  measure every image of a study (finished images are skipped)
+axonproof measure FOLDER --pixel 0.2167   only if an image does not store its pixel size
+axonproof example                         full run on a drawn nerve with known answers
 """
 import argparse, csv, glob, hashlib, json, os, re, shutil, subprocess, sys, zipfile
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 import numpy as np, tifffile
 from roifile import ImagejRoi
 from scipy import fft, ndimage as ndi
 from scipy.spatial import cKDTree
 from skimage import draw, filters, io, measure, morphology, segmentation
 
-VERSION = '1.9'  # raise it whenever a measurement rule changes; do not mix versions in one study
+VERSION = '2.1'
+SAME = ('1.9', '2.0', '2.1')  # versions with the same measurement rules, so their results stay valid. When a rule changes, leave only the new one
 HERE = os.path.dirname(os.path.abspath(__file__))
 # AxonDeepSeg models, release r20240416: name, folder, sha256. The first one is measured, the second only points out doubtful axons.
 MODELS = (('generalist', 'model_seg_generalist_light', 'bb5ca46db6727b90a31054b747be04aac6c69cae1efd0a308ff45c093d211ebb'),
@@ -394,7 +395,7 @@ def model(name, folder, sha):
             try: download_model(name, variant='light')
             finally: os.chdir(back)
     with open(f, 'rb') as h: got = hashlib.file_digest(h, 'sha256').hexdigest()
-    if got != sha: sys.exit('An AxonDeepSeg model is not the one this version was tested with, so results could differ. Run bash setup.sh again.')
+    if got != sha: sys.exit('An AxonDeepSeg model is not the one this version was tested with, so results could differ. Install AxonProof again.')
     return str(d)
 
 
@@ -407,6 +408,12 @@ def doubtful(img, inner, region, axon, myelin, px):
         c = max(measure.find_contours(np.pad(p.image, 1).astype(float), .5), key=len)[:-1, ::-1] - .5 + [p.bbox[1], p.bbox[0]]
         theirs.append(dict(x=round(p.centroid[1] + .5, 1), y=round(p.centroid[0] + .5, 1), inner=c.round(2).tolist()))
     return dict(ours=ours, theirs=theirs)
+
+
+def rim(lab):
+    """segmentation.find_boundaries(lab, mode='inner'), with a fraction of the time and memory."""
+    e = np.zeros(lab.shape, bool); d = lab[1:] != lab[:-1]; e[1:] |= d; e[:-1] |= d; d = lab[:, 1:] != lab[:, :-1]; e[:, 1:] |= d; e[:, :-1] |= d
+    return e & (lab != 0)
 
 
 def process(name, folder, px):
@@ -445,17 +452,17 @@ def process(name, folder, px):
     write_rois(mine, inner, ids); write_rois(f(name + '_outer.zip'), outer, ids); write_rois(f(name + '_other.zip'), other, ids)
     second = [f(f'second/{name}_seg-{k}.png') for k in ('axon', 'myelin')]
     if all(map(os.path.exists, second)):
-        with open(f(name + '_doubtful.json'), 'w') as h: json.dump(doubtful(img, inner, region, *(io.imread(s) > 0 for s in second), px), h)
+        with open(f(name + '_doubtful.json'), 'w', encoding='utf-8') as h: json.dump(doubtful(img, inner, region, *(io.imread(s) > 0 for s in second), px), h)
 
-    S = 3; big = lambda a: np.repeat(np.repeat(a, S, 0), S, 1)
+    S = 3; big = lambda a: np.repeat(np.repeat(a.astype(np.uint8 if a.dtype in (bool, np.uint8) else np.int32), S, 0), S, 1)
     rgb = np.stack([big(img)] * 3, -1); col = np.zeros((inner.max() + 1, 3), np.uint8)
     for r in rows: col[r['id']] = COLOURS[r['status']]
-    rgb[segmentation.find_boundaries(big(outer), mode='inner')] = (255, 220, 0)
-    if not note: rgb[segmentation.find_boundaries(big(bad & region), mode='inner')] = (230, 40, 40)
-    rgb[segmentation.find_boundaries(big(region), mode='inner')] = (255, 0, 255)
-    I = big(inner); e = segmentation.find_boundaries(I, mode='inner'); rgb[e] = col[I[e]]
+    rgb[rim(big(outer))] = (255, 220, 0)
+    if not note: rgb[rim(big(bad & region))] = (230, 40, 40)
+    rgb[rim(big(region))] = (255, 0, 255)
+    I = big(inner); e = rim(I); rgb[e] = col[I[e]]
     io.imsave(f(name + '_overlay.png'), rgb, check_contrast=False)
-    with open(table, 'w', newline='') as h:  # written last: its date tells an edited ROI file apart
+    with open(table, 'w', newline='', encoding='utf-8') as h:  # written last: its date tells an edited ROI file apart
         w = csv.DictWriter(h, rows[0]); w.writeheader(); w.writerows(rows)
 
     c = Counter(r['status'] for r in rows); ok = [r for r in rows if r['status'] == 'normal']
@@ -480,7 +487,7 @@ def overlaps(names, folder):
     shortcut: does not see a picture that was rotated, mirrored or taken at another zoom, add that if it ever happens"""
     pics, at = [io.imread(os.path.join(folder, n, n + '.png')) for n in names], []
     for n in names:
-        with open(os.path.join(folder, n, n + '_fibres.csv'), newline='') as h: at.append(np.array([[float(r['y']), float(r['x'])] for r in csv.DictReader(h)]))
+        with open(os.path.join(folder, n, n + '_fibres.csv'), newline='', encoding='utf-8') as h: at.append(np.array([[float(r['y']), float(r['x'])] for r in csv.DictReader(h)]))
     size = fft.next_fast_len((max(max(p.shape) for p in pics) + 1) // 2, real=True); F = []; found = {n: [] for n in names}  # half resolution is enough and four times faster
     for p in pics:
         s = p[::2, ::2].astype(np.float32); s = ndi.gaussian_filter(s, 1) - ndi.gaussian_filter(s, 10); q = np.zeros((size, size), np.float32); q[:s.shape[0], :s.shape[1]] = s
@@ -572,8 +579,20 @@ def test():
                     r = rng.integers(5, 9); fields[k][draw.disk(p, r + 4, shape=(600, 600))] = 62; fields[k][draw.disk(p, r, shape=(600, 600))] = 205; spots[k].append(p)
         for n, k, y, x in (('a', 0, 0, 0), ('b', 0, 60, 40), ('c', 1, 0, 0)):
             os.makedirs(os.path.join(t, n)); io.imsave(os.path.join(t, n, n + '.png'), (fields[k][y:y + 400, x:x + 400] + rng.normal(0, 5, (400, 400))).clip(0, 255).astype(np.uint8), check_contrast=False)
-            with open(os.path.join(t, n, n + '_fibres.csv'), 'w') as h: h.write('y,x\n' + ''.join(f'{a - y},{b - x}\n' for a, b in spots[k] if 0 <= a - y < 400 and 0 <= b - x < 400))
+            with open(os.path.join(t, n, n + '_fibres.csv'), 'w', encoding='utf-8') as h: h.write('y,x\n' + ''.join(f'{a - y},{b - x}\n' for a, b in spots[k] if 0 <= a - y < 400 and 0 <= b - x < 400))
         o = overlaps(['a', 'b', 'c'], t); assert o['a'].startswith('b (') and o['b'].startswith('a (') and not o['c'], ('overlap', o)
+    # folders in folders, equal file names, results kept out of the images, and results of version 1.9 still valid
+    with tempfile.TemporaryDirectory() as t:
+        for f in ('WT/batch 1/003.ome.tif', 'WT/batch 2/003.tif', 'AxonProof/pictures/x.png', '.hidden/y.png', 'z.png'): os.makedirs(os.path.dirname(os.path.join(t, f)), exist_ok=True); open(os.path.join(t, f), 'w', encoding='utf-8').close()
+        assert listing(t)[2] == ['z', 'WT_batch 1_003', 'WT_batch 2_003'] and home(t) == os.path.join(t, 'AxonProof'), listing(t)
+        d = os.path.join(t, 'results', 'z'); os.makedirs(os.path.join(d, 'second')); io.imsave(os.path.join(d, 'z.png'), small.astype(np.uint8), check_contrast=False)
+        for f in ('z_overlay.png', 'z_seg-axon.png', 'z_seg-myelin.png', 'z_fibres.csv', 'z_doubtful.json', 'second/z_seg-myelin.png'): open(os.path.join(d, f), 'w', encoding='utf-8').close()
+        write_rois(os.path.join(d, 'z_axons.zip'), small, {1, 2, 3}); write_rois(os.path.join(d, 'z_outer.zip'), morphology.dilation(small, morphology.disk(3)), {1, 2, 3})
+        for v, ok in (('1.9', True), ('1.8', False)):
+            with open(os.path.join(t, 'results', 'summary.csv'), 'w', encoding='utf-8') as h: h.write(f'image,version,bundle,corrected_by_you\nz,{v},automatic,no\n')
+            assert bool(finished(d, 'z')) == ok, v
+        collect(['z'], os.path.join(t, 'results')); m = io.imread(os.path.join(t, 'masks', 'z.png')); assert abs((m == 255).sum() / (small > 0).sum() - 1) < .02 and (m == 127).any()
+        assert home(t) == t and listing(t)[2] == ['z', 'WT_batch 1_003', 'WT_batch 2_003'], 'an older study keeps its place'
     flat = np.random.default_rng(0).normal(135, 15, (200, 200)).clip(90, 180); flat[0, :2] = 0, 255; full = np.linspace(0, 255, 40000).reshape(200, 200)
     assert np.ptp(np.percentile(to8(flat.astype(np.uint8)), (1, 99))) > 200 and np.array_equal(to8(full.astype(np.uint8)), full.astype(np.uint8))
     print('self-check ok: g-ratios within 0.03 of the known values in 4 kinds of tissue, ROI files read back correctly')
@@ -581,7 +600,7 @@ def test():
 
 def compare(rows, path):
     """Example results against the ones stored in the repository. Computers round differently, so small limits are allowed."""
-    with open(path, newline='') as h: want = {r['image']: r for r in csv.DictReader(h)}
+    with open(path, newline='', encoding='utf-8') as h: want = {r['image']: r for r in csv.DictReader(h)}
     bad = [] if {r['image'] for r in rows} == set(want) else ['different images']
     for r in rows:
         for k, limit in (('axons', 2), ('median_g', .005), ('median_g_under2um', .01), ('median_g_2to4um', .01), ('median_g_over4um', .01), ('median_axon_um', .05)):
@@ -590,52 +609,117 @@ def compare(rows, path):
     print('example ok: same results as the published version, within the stated limits')
 
 
+OURS = {'results', 'review', 'pictures', 'masks', 'tables'}
+
+
+def home(base):
+    """Where a study keeps its results: the folder AxonProof in it. Studies measured before 2.1 keep them where they are."""
+    return base if any(os.path.exists(os.path.join(base, 'results', f)) for f in ('summary.csv', 'last_run.txt')) else os.path.join(base, 'AxonProof')
+
+
+def listing(base):
+    """The images of a study, in its folder and all folders in it (or in its folder images, if there is one). Returns that folder, the
+    files, and their names: WT/batch 1/003.tif is called WT_batch 1_003, so that equal file names in two folders stay apart."""
+    src = os.path.join(base, 'images') if os.path.isdir(os.path.join(base, 'images')) else base; files = []
+    def stop(e): raise e  # a folder that cannot be read must not look empty
+    for d, inside, found in os.walk(src, onerror=stop):
+        skip = {'AxonProof'} | (OURS if home(d) == d else set())
+        inside[:] = sorted(i for i in inside if i not in skip and not i.startswith('.'))
+        files += [os.path.relpath(os.path.join(d, f), src) for f in sorted(found) if f.lower().endswith(('.tif', '.tiff', '.png')) and not f.startswith('.')]
+    return src, files, [re.sub(r'(\.ome)?\.[^.]+$', '', f, flags=re.I).replace(os.sep, '_') for f in files]
+
+
+def finished(folder, name):
+    """The stored result of an image, or None if it has to be measured: never done, another version, or a file was changed since."""
+    f = lambda s: os.path.join(folder, s); row = f(name + '_row.json')
+    if os.path.exists(row):
+        with open(row, encoding='utf-8') as h: r = json.load(h)
+    else:  # version 1.9 kept its results only in the summary
+        row = os.path.join(os.path.dirname(folder), 'summary.csv')
+        if not os.path.exists(row): return None
+        with open(row, newline='', encoding='utf-8') as h: r = next((r for r in csv.DictReader(h) if r['image'] == name), None)
+        if not r: return None
+    if r['version'] not in SAME or (r['bundle'] == 'drawn') != os.path.exists(f('region.roi')) or (r['corrected_by_you'] == 'yes') != os.path.exists(f('axons_fixed.zip')): return None
+    used = [f(name + s) for s in ('_seg-axon.png', '_seg-myelin.png', '_fibres.csv', '_axons.zip', '_doubtful.json')] + [f(f'second/{name}_seg-myelin.png')]
+    if not all(map(os.path.exists, used)): return None
+    used += [q for q in (f('region.roi'), f('axons_fixed.zip')) if os.path.exists(q)]
+    return r if max(map(os.path.getmtime, used)) <= os.path.getmtime(row) + 2 else None
+
+
+def job(name, folder, px):
+    print(f'measuring {name}', flush=True)
+    r = process(name, folder, px)
+    with open(os.path.join(folder, name + '_row.json'), 'w', encoding='utf-8') as h: json.dump(r, h, default=float)
+    return r
+
+
+def collect(names, res):
+    """Copies for people, all images together: pictures with the lines, masks (0 outside, 127 myelin, 255 axon) and tables."""
+    top = os.path.dirname(res)
+    for k in ('pictures', 'masks', 'tables'): os.makedirs(os.path.join(top, k), exist_ok=True)
+    for n in names:
+        f = lambda s: os.path.join(res, n, n + s); mask = os.path.join(top, 'masks', n + '.png')
+        for a, b in ((f('_overlay.png'), os.path.join(top, 'pictures', n + '.png')), (f('_fibres.csv'), os.path.join(top, 'tables', n + '.csv'))):
+            if os.path.exists(a): shutil.copy(a, b)
+        if os.path.exists(mask) and os.path.getmtime(mask) >= os.path.getmtime(f('_fibres.csv')): continue
+        m = np.zeros(io.imread(f('.png')).shape, np.uint8)
+        for s, v in (('_outer.zip', 127), ('_axons.zip', 255)):
+            r = ImagejRoi.fromfile(f(s))
+            for c in r if isinstance(r, list) else [r]: q = c.coordinates().astype(float); m[draw.polygon(q[:, 1] - .5, q[:, 0] - .5, m.shape)] = v
+        io.imsave(mask, m, check_contrast=False)
+    shutil.copy(os.path.join(res, 'summary.csv'), os.path.join(top, 'summary.csv'))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--pixel', type=float); ap.add_argument('--test', action='store_true')
+    ap.add_argument('--folder', default=HERE); ap.add_argument('--pixel', type=float); ap.add_argument('--test', action='store_true')
     ap.add_argument('--example', action='store_true'); a = ap.parse_args()
     if a.test: return test()
-    base = os.path.join(HERE, 'example') if a.example else HERE
-    src, res = os.path.join(base, 'images'), os.path.join(base, 'results')
-    files = sorted(f for f in os.listdir(src) if f.lower().endswith(('.tif', '.tiff', '.png')) and not f.startswith('.'))
-    if not files: sys.exit('put your raw images in the images folder first')
-    names = [re.sub(r'(\.ome)?\.[^.]+$', '', f, flags=re.I) for f in files]
-    if len(set(names)) < len(names): sys.exit('two images have the same name; rename one: ' + ', '.join(n for n, k in Counter(names).items() if k > 1))
-    jobs, todo, again, failed, seen = [], [], [], [], {}
+    base = os.path.join(HERE, 'example') if a.example else os.path.abspath(a.folder)
+    src, files, names = listing(base); res = os.path.join(home(base), 'results')
+    if not files: sys.exit(f'no images (.tif, .tiff or .png) in {src}')
+    if len(set(names)) < len(names): sys.exit('two images would get the same name; rename one: ' + ', '.join(n for n, k in Counter(names).items() if k > 1))
+    jobs, todo, again, failed, seen, rows = [], [], [], [], {}, {}
     for f, n in zip(files, names):
         try:
             img, px = load(os.path.join(src, f)); px = px or a.pixel
             if not px: raise ValueError('no pixel size in the file; run again with --pixel')
             if not .15 < px < .3: print(f'WARNING {n}: pixel size {px:.4f} um; this script was tuned at 0.217 (60x)')
             folder = os.path.join(res, n); os.makedirs(folder, exist_ok=True); png = os.path.join(folder, n + '.png')
-            twin = seen.setdefault(img.tobytes(), n)
-            if twin != n: raise ValueError(f'same picture as {twin}; skipped so it is not counted twice, remove one from images')
+            twin = seen.setdefault(hashlib.sha256(img.tobytes()).digest(), n)
+            if twin != n: raise ValueError(f'same picture as {twin}; skipped so it is not counted twice, remove one')
             if not os.path.exists(png) or not np.array_equal(io.imread(png), img):  # new, or converted differently now
                 for old in glob.glob(glob.escape(png[:-4]) + '_seg-*.png') + glob.glob(os.path.join(glob.escape(folder), 'second', '*.png')): os.remove(old)
                 io.imsave(png, img, check_contrast=False)
+            row = finished(folder, n)
+            if row and float(row['pixel_um']) == round(px, 5): rows[n] = row; continue
             jobs.append((n, folder, px))
             if not os.path.exists(png[:-4] + '_seg-myelin.png'): todo.append(png)
             copy = os.path.join(folder, 'second', n + '.png')
             if not os.path.exists(copy[:-4] + '_seg-myelin.png'): os.makedirs(os.path.dirname(copy), exist_ok=True); shutil.copy(png, copy); again.append(copy)
         except Exception as e: failed.append(f'{n}: {e}')
+    if rows: print(f'{len(rows)} image(s) already measured with this version', flush=True)
     for (name, folder, sha), files in zip(MODELS, (todo, again)):
         if not files: continue
-        path = model(name, folder, sha); print(f'AxonDeepSeg {name}: {len(files)} image(s)', flush=True)
-        subprocess.run([os.path.join(os.path.dirname(sys.executable), 'ads_segment'), '-m', path, '-i', *files], cwd=res)
-    rows = []
-    for n, folder, px in jobs:
-        try:
-            r = process(n, folder, px); rows.append(r)
-            print(f"{n}: {r['axons']} axons ({r['check']} to check), median g-ratio {r['median_g']}" + (f"; {r['automatic_vs_you']}" if r['automatic_vs_you'] else '') + (f"  <-- {r['warning']}" if r['warning'] else ''), flush=True)
-        except Exception as e: failed.append(f'{n}: {e}')
+        path = model(name, folder, sha)
+        for k in range(0, len(files), 40):  # Windows allows only so many file names in one command
+            print(f'AxonDeepSeg {name}: {k} of {len(files)} image(s) done', flush=True)  # the start screen looks for this line
+            subprocess.run([os.path.join(os.path.dirname(sys.executable), 'ads_segment'), '-m', path, '-i', *files[k:k + 40]], cwd=res)
+    with ProcessPoolExecutor(min(4, max(1, (os.cpu_count() or 2) // 2), len(jobs) or 1)) as pool:
+        for q, n in {pool.submit(job, *j): j[0] for j in jobs}.items():
+            try:
+                r = rows[n] = q.result()
+                print(f"{n}: {r['axons']} axons ({r['check']} to check), median g-ratio {r['median_g']}" + (f"; {r['automatic_vs_you']}" if r['automatic_vs_you'] else '') + (f"  <-- {r['warning']}" if r['warning'] else ''), flush=True)
+            except Exception as e: failed.append(f'{n}: {e}')
+    rows = [rows[n] for n in names if n in rows]
     if rows:
         same = overlaps([r['image'] for r in rows], res)
         for r in rows:
             r['shares_fibres_with'] = same[r['image']]
             if same[r['image']]: print(f"SAME AREA: {r['image']} shares fibres with {same[r['image']]}. Do not count them as separate samples")
-        with open(os.path.join(res, 'summary.csv'), 'w', newline='') as h:
+        with open(os.path.join(res, 'summary.csv'), 'w', newline='', encoding='utf-8') as h:
             w = csv.DictWriter(h, rows[0]); w.writeheader(); w.writerows(rows)
-        print('saved results/summary.csv')
+        collect([r['image'] for r in rows], res); print('saved ' + os.path.join(home(base), 'summary.csv'))
     if failed: sys.exit('NOT DONE:\n  ' + '\n  '.join(failed))
     if a.example: compare(rows, os.path.join(base, 'expected.csv'))
 

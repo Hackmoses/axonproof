@@ -13,4 +13,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash setup.sh
-      - run: bash run.sh --example
+      - run: ~/.local/bin/axonproof example
+      - run: bash .github/start.sh
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: powershell -ExecutionPolicy Bypass -File setup.ps1
+      - run: '& "$env:USERPROFILE\.local\bin\axonproof.cmd" example'
+      - run: bash .github/start.sh
+        shell: bash
