@@ -1,19 +1,19 @@
-"""Axon count and g-ratio for every image in images/. See README.md.
+"""Axon count and g-ratio for every image of a study. See README.md.
 
-bash run.sh                 measure everything (finished segmentations are reused)
-bash run.sh --pixel 0.2167  only if an image does not store its pixel size
-bash run.sh --test          self-check
-bash run.sh --example       full run on a drawn nerve with known answers
+axonproof measure FOLDER                  measure every image of a study (finished images are skipped)
+axonproof measure FOLDER --pixel 0.2167   only if an image does not store its pixel size
+axonproof example                         full run on a drawn nerve with known answers
 """
 import argparse, csv, glob, hashlib, json, os, re, shutil, subprocess, sys, zipfile
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 import numpy as np, tifffile
 from roifile import ImagejRoi
 from scipy import fft, ndimage as ndi
 from scipy.spatial import cKDTree
 from skimage import draw, filters, io, measure, morphology, segmentation
 
-VERSION = '1.9'  # raise it whenever a measurement rule changes; do not mix versions in one study
+VERSION = '2.0'  # raise it whenever a measurement rule changes; do not mix versions in one study
 HERE = os.path.dirname(os.path.abspath(__file__))
 # AxonDeepSeg models, release r20240416: name, folder, sha256. The first one is measured, the second only points out doubtful axons.
 MODELS = (('generalist', 'model_seg_generalist_light', 'bb5ca46db6727b90a31054b747be04aac6c69cae1efd0a308ff45c093d211ebb'),
@@ -394,7 +394,7 @@ def model(name, folder, sha):
             try: download_model(name, variant='light')
             finally: os.chdir(back)
     with open(f, 'rb') as h: got = hashlib.file_digest(h, 'sha256').hexdigest()
-    if got != sha: sys.exit('An AxonDeepSeg model is not the one this version was tested with, so results could differ. Run bash setup.sh again.')
+    if got != sha: sys.exit('An AxonDeepSeg model is not the one this version was tested with, so results could differ. Install AxonProof again.')
     return str(d)
 
 
@@ -590,44 +590,72 @@ def compare(rows, path):
     print('example ok: same results as the published version, within the stated limits')
 
 
+def listing(base):
+    """The image files of a study and their names. They are in its images folder, or straight in the study folder."""
+    src = os.path.join(base, 'images') if os.path.isdir(os.path.join(base, 'images')) else base
+    files = sorted(f for f in os.listdir(src) if f.lower().endswith(('.tif', '.tiff', '.png')) and not f.startswith('.'))
+    return src, files, [re.sub(r'(\.ome)?\.[^.]+$', '', f, flags=re.I) for f in files]
+
+
+def finished(folder, name):
+    """The stored result of an image, or None if it has to be measured: never done, another version, or a file was changed since."""
+    f = lambda s: os.path.join(folder, s); row = f(name + '_row.json')
+    if not os.path.exists(row): return None
+    with open(row, encoding='utf-8') as h: r = json.load(h)
+    if r['version'] != VERSION or (r['bundle'] == 'drawn') != os.path.exists(f('region.roi')) or (r['corrected_by_you'] == 'yes') != os.path.exists(f('axons_fixed.zip')): return None
+    used = [f(name + s) for s in ('_seg-axon.png', '_seg-myelin.png', '_fibres.csv', '_axons.zip', '_doubtful.json')] + [f(f'second/{name}_seg-myelin.png')]
+    if not all(map(os.path.exists, used)): return None
+    used += [q for q in (f('region.roi'), f('axons_fixed.zip')) if os.path.exists(q)]
+    return r if max(map(os.path.getmtime, used)) <= os.path.getmtime(row) + 2 else None
+
+
+def job(name, folder, px):
+    r = process(name, folder, px)
+    with open(os.path.join(folder, name + '_row.json'), 'w', encoding='utf-8') as h: json.dump(r, h, default=float)
+    return r
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--pixel', type=float); ap.add_argument('--test', action='store_true')
+    ap.add_argument('--folder', default=HERE); ap.add_argument('--pixel', type=float); ap.add_argument('--test', action='store_true')
     ap.add_argument('--example', action='store_true'); a = ap.parse_args()
     if a.test: return test()
-    base = os.path.join(HERE, 'example') if a.example else HERE
-    src, res = os.path.join(base, 'images'), os.path.join(base, 'results')
-    files = sorted(f for f in os.listdir(src) if f.lower().endswith(('.tif', '.tiff', '.png')) and not f.startswith('.'))
-    if not files: sys.exit('put your raw images in the images folder first')
-    names = [re.sub(r'(\.ome)?\.[^.]+$', '', f, flags=re.I) for f in files]
+    base = os.path.join(HERE, 'example') if a.example else os.path.abspath(a.folder)
+    src, files, names = listing(base); res = os.path.join(base, 'results')
+    if not files: sys.exit(f'no images (.tif, .tiff or .png) in {src}')
     if len(set(names)) < len(names): sys.exit('two images have the same name; rename one: ' + ', '.join(n for n, k in Counter(names).items() if k > 1))
-    jobs, todo, again, failed, seen = [], [], [], [], {}
+    jobs, todo, again, failed, seen, rows = [], [], [], [], {}, {}
     for f, n in zip(files, names):
         try:
             img, px = load(os.path.join(src, f)); px = px or a.pixel
             if not px: raise ValueError('no pixel size in the file; run again with --pixel')
             if not .15 < px < .3: print(f'WARNING {n}: pixel size {px:.4f} um; this script was tuned at 0.217 (60x)')
             folder = os.path.join(res, n); os.makedirs(folder, exist_ok=True); png = os.path.join(folder, n + '.png')
-            twin = seen.setdefault(img.tobytes(), n)
+            twin = seen.setdefault(hashlib.sha256(img.tobytes()).digest(), n)
             if twin != n: raise ValueError(f'same picture as {twin}; skipped so it is not counted twice, remove one from images')
             if not os.path.exists(png) or not np.array_equal(io.imread(png), img):  # new, or converted differently now
                 for old in glob.glob(glob.escape(png[:-4]) + '_seg-*.png') + glob.glob(os.path.join(glob.escape(folder), 'second', '*.png')): os.remove(old)
                 io.imsave(png, img, check_contrast=False)
+            row = finished(folder, n)
+            if row and row['pixel_um'] == round(px, 5): rows[n] = row; continue
             jobs.append((n, folder, px))
             if not os.path.exists(png[:-4] + '_seg-myelin.png'): todo.append(png)
             copy = os.path.join(folder, 'second', n + '.png')
             if not os.path.exists(copy[:-4] + '_seg-myelin.png'): os.makedirs(os.path.dirname(copy), exist_ok=True); shutil.copy(png, copy); again.append(copy)
         except Exception as e: failed.append(f'{n}: {e}')
+    if rows: print(f'{len(rows)} image(s) already measured with this version', flush=True)
     for (name, folder, sha), files in zip(MODELS, (todo, again)):
         if not files: continue
         path = model(name, folder, sha); print(f'AxonDeepSeg {name}: {len(files)} image(s)', flush=True)
-        subprocess.run([os.path.join(os.path.dirname(sys.executable), 'ads_segment'), '-m', path, '-i', *files], cwd=res)
-    rows = []
-    for n, folder, px in jobs:
-        try:
-            r = process(n, folder, px); rows.append(r)
-            print(f"{n}: {r['axons']} axons ({r['check']} to check), median g-ratio {r['median_g']}" + (f"; {r['automatic_vs_you']}" if r['automatic_vs_you'] else '') + (f"  <-- {r['warning']}" if r['warning'] else ''), flush=True)
-        except Exception as e: failed.append(f'{n}: {e}')
+        for k in range(0, len(files), 40):  # Windows allows only so many file names in one command
+            subprocess.run([os.path.join(os.path.dirname(sys.executable), 'ads_segment'), '-m', path, '-i', *files[k:k + 40]], cwd=res)
+    with ProcessPoolExecutor(min(3, max(1, (os.cpu_count() or 2) // 2), len(jobs) or 1)) as pool:
+        for q, n in {pool.submit(job, *j): j[0] for j in jobs}.items():
+            try:
+                r = rows[n] = q.result()
+                print(f"{n}: {r['axons']} axons ({r['check']} to check), median g-ratio {r['median_g']}" + (f"; {r['automatic_vs_you']}" if r['automatic_vs_you'] else '') + (f"  <-- {r['warning']}" if r['warning'] else ''), flush=True)
+            except Exception as e: failed.append(f'{n}: {e}')
+    rows = [rows[n] for n in names if n in rows]
     if rows:
         same = overlaps([r['image'] for r in rows], res)
         for r in rows:

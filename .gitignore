@@ -1,9 +1,9 @@
 env/
-images/*
-!images/.gitkeep
+/images/
 results/
 review/
 example/results/
 __pycache__/
 .DS_Store
 axondeepseg.log
+tmp study/

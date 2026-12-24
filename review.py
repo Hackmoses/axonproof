@@ -1,9 +1,8 @@
 """Blinded review of the results in the browser, on this computer only. See RULES.md.
 
-bash review.sh                       check the lines of 120 random fibres, the doubtful axons and 3 random squares per nerve
-bash review.sh --trace NAME NAME     also trace 30 fibres per named image, without seeing the pipeline's outlines
-bash review.sh --report              write review/report.csv and the approved outlines (shows the real names, so do this last)
-bash review.sh --test                self-check
+axonproof review FOLDER                      check the lines of 120 random fibres, the doubtful axons and 3 random squares per nerve
+axonproof review FOLDER --trace NAME NAME    also trace 30 fibres per named image, without seeing the pipeline's outlines
+axonproof report FOLDER                      write review/report.csv and the approved outlines (shows the real names, so do this last)
 """
 import argparse, csv, datetime, functools, hashlib, json, os, random, re, sys, threading, webbrowser, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +20,29 @@ ACTIONS = {'remove', 'keep', 'bad_outline', 'good_outline', 'add', 'unadd', 'lin
            'approve_nerve', 'reopen_nerve', 'open_page', 'trace', 'skip_trace'}
 FAST, BREAK = .5, 600  # under half a second per fibre is not a check; a longer pause than 10 minutes was a break
 SKIP = {'blurry', 'cut or folded', 'not a fibre'}
+
+
+def use(base):
+    """Work on this study folder."""
+    global RES, OUT
+    RES, OUT = os.path.join(base, 'results'), os.path.join(base, 'review')
+
+
+def measurement(path):
+    with open(path, 'rb') as h: return hashlib.sha256(h.read()).hexdigest()[:12]  # decisions belong to one measurement
+
+
+def chosen(rows):
+    """Which images are reviewed: name -> yes or no. Blurry and overexposed ones are not, and of images that share fibres only the best one
+    is. What a person chose instead is kept in review/left_out.json."""
+    path = os.path.join(OUT, 'left_out.json'); own = {}; yes = {}
+    if os.path.exists(path):
+        with open(path, encoding='utf-8') as h: own = json.load(h)
+    shares = lambda r, n: re.search(r'(^|; )' + re.escape(n) + r' \(\d+% of', r.get('shares_fibres_with', ''))
+    for r in sorted(rows, key=lambda r: -int(r.get('normal') or 0)):
+        n = r['image']; good = 'do not use' not in r.get('warning', '') and not any(shares(r, k) for k, v in yes.items() if v)
+        yes[n] = own.get(n, good)
+    return yes
 
 
 def rows_of(path):
@@ -55,7 +77,7 @@ class Nerve:
     def __init__(self, name, code, px):
         self.name, self.code, self.px = name, code, px
         self.file = lambda s: os.path.join(RES, name, name + s)
-        with open(self.file('_fibres.csv'), 'rb') as h: self.id = hashlib.sha256(h.read()).hexdigest()[:12]  # decisions belong to one measurement
+        self.id = measurement(self.file('_fibres.csv'))
         self.rows = {r['id']: r for r in rows_of(self.file('_fibres.csv'))}
         self.region = io.imread(self.file('_region.png')) > 0; self.h, self.w = self.region.shape
         with open(self.file('_doubtful.json')) as h: self.doubt = json.load(h)
@@ -98,11 +120,12 @@ class Nerve:
 class Study:
     def __init__(self, who, trace=()):
         self.outlines = functools.lru_cache(3)(lambda code: self.nerves[code].outlines())  # a few nerves in memory, however many there are
-        self.who, self.lock = who, threading.Lock(); os.makedirs(OUT, exist_ok=True)
-        if not os.path.exists(os.path.join(RES, 'summary.csv')): sys.exit('Nothing measured yet. Run this first: bash run.sh')
-        rows = rows_of(os.path.join(RES, 'summary.csv'))
+        self.who, self.lock, self.home = who, threading.Lock(), ''; os.makedirs(OUT, exist_ok=True)
+        if not os.path.exists(os.path.join(RES, 'summary.csv')): sys.exit('Nothing measured yet. Measure the images first')
+        rows = rows_of(os.path.join(RES, 'summary.csv')); yes = chosen(rows); self.left_out = [n for n, y in yes.items() if not y]; rows = [r for r in rows if yes[r['image']]]
+        if not rows: sys.exit('No usable image to review')
         old = [r['image'] for r in rows if r.get('version') != VERSION or not os.path.exists(os.path.join(RES, r['image'], r['image'] + '_doubtful.json'))]
-        if old: sys.exit('Measured with an older version. Run bash run.sh again: ' + ', '.join(old))
+        if old: sys.exit('Measured with an older version. Measure again: ' + ', '.join(old))
         path = os.path.join(OUT, 'key_do_not_open.json'); key = {'codes': {}, 'trace': {}}
         if os.path.exists(path):
             with open(path) as h: key = json.load(h)
@@ -187,27 +210,37 @@ class Study:
 
     def overview(self):
         order = list(self.targets); random.Random(self.who).shuffle(order); done = self.traces()  # nerves mixed, so the genotype is harder to guess
-        return dict(reviewer=self.who, nerves=[dict(code=c, w=n.w, h=n.h, px=n.px, pages=len(n.pages), done=sorted(s['done']), approved=s['approved']) for c, n in sorted(self.nerves.items()) for s in [self.state(c)]],
+        return dict(reviewer=self.who, home=self.home, nerves=[dict(code=c, w=n.w, h=n.h, px=n.px, pages=len(n.pages), done=sorted(s['done']), approved=s['approved']) for c, n in sorted(self.nerves.items()) for s in [self.state(c)]],
                     fibres=[dict(target=t, nerve=self.targets[t][0], x=self.targets[t][1], y=self.targets[t][2], done=t in done) for t in order])
 
 
 # ---------------------------------------------------------------- the local page
+class Local(BaseHTTPRequestHandler):
+    """Answers this computer only."""
+    def log_message(self, *a): pass
+
+    def send(self, body, kind='application/json', code=200):
+        if not isinstance(body, bytes): body = json.dumps(body).encode()
+        self.send_response(code); self.send_header('Content-Type', kind); self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store'); self.end_headers(); self.wfile.write(body)
+
+    def mine(self):  # other websites open in the browser must not reach this page
+        ok = self.headers.get('Host') in (f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}')
+        if not ok: self.send({'error': 'not allowed'}, code=403)
+        return ok
+
+    def asked(self, path):
+        """The body of a request from our own page. Another website cannot send this content type."""
+        if not self.mine(): return
+        size = int(self.headers.get('Content-Length') or 0)
+        if self.path != path or self.headers.get('Content-Type') != 'application/json' or size > 2_000_000: self.send({'error': 'not allowed'}, code=403); return
+        return self.rfile.read(size)
+
+
 def serve(study, port=0):
     with open(os.path.join(HERE, 'review.html'), 'rb') as h: page = h.read()
 
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *a): pass
-
-        def send(self, body, kind='application/json', code=200):
-            if not isinstance(body, bytes): body = json.dumps(body).encode()
-            self.send_response(code); self.send_header('Content-Type', kind); self.send_header('Content-Length', str(len(body)))
-            self.send_header('Cache-Control', 'no-store'); self.end_headers(); self.wfile.write(body)
-
-        def mine(self):  # other websites open in the browser must not reach this page
-            ok = self.headers.get('Host') in (f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}')
-            if not ok: self.send({'error': 'not allowed'}, code=403)
-            return ok
-
+    class Handler(Local):
         def do_GET(self):
             if not self.mine(): return
             kind, _, code = self.path.strip('/').partition('/'); n = study.nerves.get(code.replace('%20', ' '))
@@ -220,10 +253,9 @@ def serve(study, port=0):
             else: self.send({'error': 'not found'}, code=404)
 
         def do_POST(self):
-            if not self.mine(): return
-            size = int(self.headers.get('Content-Length') or 0)
-            if self.path != '/save' or self.headers.get('Content-Type') != 'application/json' or size > 2_000_000: return self.send({'error': 'not allowed'}, code=403)
-            try: study.save(json.loads(self.rfile.read(size))); self.send({'ok': True})
+            d = self.asked('/save')
+            if d is None: return
+            try: study.save(json.loads(d)); self.send({'ok': True})
             except (ValueError, KeyError, TypeError) as e: self.send({'error': str(e)}, code=400)
             except OSError as e: self.send({'error': f'Not saved, {e.strerror}'}, code=500)
     return ThreadingHTTPServer(('127.0.0.1', port), Handler)
@@ -274,9 +306,30 @@ def approved(n, st, who, polys, change):
     write(f('_fibres.csv'), rows)
 
 
+def mice():
+    """The mouse, genotype and age a person entered for each image, from mice.csv in the study folder."""
+    path = os.path.join(os.path.dirname(OUT), 'mice.csv')
+    return {r['image']: r for r in rows_of(path)} if os.path.exists(path) else {}
+
+
+def per_mouse(counts):
+    """The animal is the sample: reviewers of one nerve are averaged first, then the nerves of one mouse, then the mice of one group."""
+    keys = ['estimated_axons_per_mm2'] + [f'corrected_median_g_{k}um' for k in ('under2', '2to4', 'over4')]; about = mice(); nerves = {}
+    for r in counts:
+        if r['approved'] == 'yes' and about.get(r['image'], {}).get('mouse'): nerves.setdefault(r['image'], []).append(r)
+    mean = lambda rows, k: round(float(np.mean(v)), 3) if (v := [float(r[k]) for r in rows if r[k] != '']) else ''
+    animals, groups = {}, {}
+    for n, rows in nerves.items():
+        a = about[n]; animals.setdefault((a['mouse'], a['genotype'], a['age']), []).append(dict({k: mean(rows, k) for k in keys}, fast=any('too fast' in r['note'] for r in rows)))
+    per = [dict(mouse=m, genotype=g, age=t, nerves=len(v), **{k: mean(v, k) for k in keys}, note='has a nerve that was reviewed too fast' if any(r['fast'] for r in v) else '') for (m, g, t), v in sorted(animals.items())]
+    for r in per: groups.setdefault((r['genotype'], r['age']), []).append(r)
+    sd = lambda rows, k: round(float(np.std(v, ddof=1)), 3) if len(v := [float(r[k]) for r in rows if r[k] != '']) > 1 else ''
+    return per, [dict(genotype=g, age=t, mice=len(v), **{f'{s}_{k}': f(v, k) for k in keys for s, f in (('mean', mean), ('sd', sd))}) for (g, t), v in sorted(groups.items())]
+
+
 def report():
     files = sorted(f[10:-4] for f in os.listdir(OUT) if re.fullmatch(r'decisions_\w+\.csv', f)) if os.path.isdir(OUT) else []
-    if not files: sys.exit('No decisions yet. Start with bash review.sh')
+    if not files: sys.exit('No decisions yet. Review a nerve first')
     counts, traced = [], []; same = {r['image']: r.get('shares_fibres_with', '') for r in rows_of(os.path.join(RES, 'summary.csv'))}
     for who in files:
         s = Study(who)
@@ -293,7 +346,8 @@ def report():
             traced.append(dict(base, hand_axon_um=round(float(2 * np.sqrt(i / np.pi) * n.px), 3), auto_axon_um=float(near['axon_diameter_um']) if lab else '', hand_g=g, auto_g=auto,
                                difference=round(auto - g, 3) if lab else '', note='' if lab else 'the pipeline has no axon here'))
     if counts:
-        write(os.path.join(OUT, 'report.csv'), counts); print('saved review/report.csv')
+        write(os.path.join(OUT, 'report.csv'), counts); print('saved review/report.csv'); per, groups = per_mouse(counts)
+        if per: write(os.path.join(OUT, 'per_mouse.csv'), per); write(os.path.join(OUT, 'per_group.csv'), groups); print(f'saved review/per_mouse.csv ({len(per)} mice) and review/per_group.csv')
         for r in counts:
             print(f"{r['image']} ({r['reviewer']}): " + (f"{r['script_axons']} axons by the script, {r['reviewed_axons']} after your check, about {r['estimated_axons']} in the whole nerve; "
                   f"{r['lines_fixed']} of {r['fibres_checked']} fibres fixed, g-ratio of the script off by {r['script_error_under2um']} / {r['script_error_2to4um']} / {r['script_error_over4um']}"
@@ -364,18 +418,26 @@ def test():
         n = 40 - (two in ids) - ('7' in ids); assert abs(c['script_error_2to4um'] - .1 / n) < .001, ('one of the fibres is .5 by the script and .4 by hand', c['script_error_2to4um'])
         done = {r['id']: r for r in rows_of(os.path.join(OUT, 'approved', 'secret_WT', 'secret_WT_AB_fibres.csv'))}; assert abs(float(done[one]['g_ratio']) - .4) < .01 and done[one]['lines'] == 'person' and '7' not in done and len(done) == 49
         rows[0]['g_ratio'] = .6; write(f + '_fibres.csv', rows); assert not Study('AB').state('Nerve 01')['removed'], 'old decisions must not count for a new measurement'
+    q = lambda n, w='', s='', k=9: dict(image=n, warning=w, shares_fibres_with=s, normal=k)
+    assert chosen([q('a', s='b (90% of the axons)', k=5), q('b', s='a (80% of the axons); c (1) (50% of the axons)'), q('c', 'BLURRY, do not use the g-ratio'), q('d')]) == {'a': False, 'b': True, 'c': False, 'd': True}
+    globals()['mice'] = lambda: {n: dict(mouse=m, genotype=g, age='3') for n, m, g in (('a', '1', 'WT'), ('b', '1', 'WT'), ('c', '2', 'WT'), ('d', '3', 'het'))}
+    r = lambda n, g: dict(image=n, approved='yes', note='', estimated_axons_per_mm2=10, corrected_median_g_under2um=g, corrected_median_g_2to4um='', corrected_median_g_over4um=g)
+    per, groups = per_mouse([r('a', .4), r('a', .6), r('b', .7), r('c', .8), r('d', .5)])
+    assert [p['corrected_median_g_under2um'] for p in per] == [.6, .8, .5] and [(g['genotype'], g['mice'], g['mean_corrected_median_g_under2um']) for g in groups] == [('WT', 2, .7), ('het', 1, .5)], 'the mouse is the sample'
     print('review self-check ok: blinding, saving, undo, restart and report')
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--trace', nargs='+', default=[], metavar='NAME'); ap.add_argument('--reviewer'); ap.add_argument('--report', action='store_true')
+    ap.add_argument('--folder', default=HERE); ap.add_argument('--trace', nargs='+', default=[], metavar='NAME'); ap.add_argument('--reviewer'); ap.add_argument('--report', action='store_true')
     ap.add_argument('--test', action='store_true'); ap.add_argument('--port', type=int, default=8765); ap.add_argument('--no-browser', action='store_true'); a = ap.parse_args()
     if a.test: return test()
+    use(os.path.abspath(a.folder))
     if a.report: return report()
     who = (a.reviewer or input('Your initials: ')).strip().upper()
     if not re.fullmatch(r'[A-Z0-9]{1,8}', who): sys.exit('Initials can only be letters and numbers, 8 at most')
     study = Study(who, a.trace)
+    if study.left_out: print('Left out, blurry, overexposed or the same area as another image: ' + ', '.join(study.left_out))
     try: srv = serve(study, a.port)
     except OSError: srv = serve(study)  # port in use, take any free one
     url = f'http://127.0.0.1:{srv.server_port}'; print(f'Review page: {url}\nKeep this window open. Press Ctrl+C to stop. Everything is saved as you go.')

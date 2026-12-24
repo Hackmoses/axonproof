@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-time install into this folder only (delete the folder to remove it). Run again if you move the folder.
+# Installs everything into this folder (delete the folder to remove it) and adds the axonproof command. Run it again if you move the folder.
 set -e
 cd "$(dirname "$0")"
 export PATH="$HOME/.local/bin:$PATH"
@@ -9,6 +9,12 @@ uv pip install --dry-run --quiet --target env_check --python 3.12 -r requirement
 rm -rf env_check
 uv venv --clear --python 3.12 env
 uv pip install --python env/bin/python -r requirements.lock   # exact version of every package
-env/bin/python nerve.py --test
-env/bin/python review.py --test
-echo "Setup finished. Try the example: bash run.sh --example"
+for f in nerve.py review.py axonproof.py; do env/bin/python "$f" $([ "$f" = axonproof.py ] && echo test || echo --test); done
+mkdir -p "$HOME/.local/bin"
+printf '#!/bin/bash\nexec "%s/env/bin/python" "%s/axonproof.py" "$@"\n' "$PWD" "$PWD" > "$HOME/.local/bin/axonproof"
+chmod +x "$HOME/.local/bin/axonproof"
+uv tool update-shell >/dev/null 2>&1 || true   # so that a new Terminal window finds the command
+if [ "$(uname)" = Darwin ] && [ -d "$HOME/Desktop" ]; then
+  cp "$HOME/.local/bin/axonproof" "$HOME/Desktop/AxonProof.command" 2>/dev/null && echo "You can also open AxonProof by double-clicking AxonProof.command on your Desktop" || true
+fi
+echo "Setup finished. Open a new Terminal window and type: axonproof"
