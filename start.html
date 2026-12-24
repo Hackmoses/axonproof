@@ -38,6 +38,12 @@ th { text-align: left; font-weight: 400; color: var(--second); padding: 8px 12px
 td { border-top: 1px solid var(--line); padding: 4px 12px 4px 0; height: 40px; }
 td.name { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 td.name a { color: inherit; text-underline-offset: 3px; text-decoration-color: var(--muted); }
+#table .row { padding-bottom: 12px; }
+#table strong { font-weight: 500; }
+#said { color: var(--second); padding-bottom: 12px; }
+#said:empty { display: none; }
+#table td, #table th, .n { font-variant-numeric: tabular-nums; }
+.n { color: var(--second); }
 td.note { color: var(--second); min-width: 200px; }
 td input[type=checkbox] { display: block; }
 td.bad { color: var(--mark); }
@@ -61,16 +67,20 @@ td input[type=text] { width: 100%; min-width: 72px; }
     <label id="pixel" hidden>Pixel size in µm <input type="text" placeholder="0.21667" size="8"></label>
     <button id="measure" hidden></button>
     <button id="review" hidden></button>
-    <button id="report" hidden>Make report</button>
-    <button id="show" hidden>Open results</button>
+    <button id="results" hidden>View results</button>
   </section>
   <p id="problem" role="alert"></p>
-  <div class="wide"><table hidden>
-    <thead><tr><th>Review</th><th>Image</th><th>Quality</th><th>Mouse</th><th>Genotype</th><th>Age</th></tr></thead><tbody></tbody>
+  <section id="table" hidden>
+    <div class="row"><strong>One row per mouse</strong><span class="space"></span><button id="show">Open folder</button><button id="close">Back to images</button></div>
+    <p id="said"></p>
+    <div class="wide"><table><thead><tr></tr></thead><tbody></tbody></table></div>
+  </section>
+  <div class="wide" id="list"><table hidden>
+    <thead><tr><th>Review</th><th class="n">No.</th><th>Image</th><th>Quality</th><th>Mouse</th><th>Genotype</th><th>Age</th></tr></thead><tbody></tbody>
   </table></div>
 </main>
 <script>
-const $ = id => document.getElementById(id), body = document.querySelector('tbody')
+const $ = id => document.getElementById(id), body = document.querySelector('#list tbody')
 let s = {}, timer, drawn = '', looked = false
 const many = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 const say = text => { $('problem').textContent = text || '' }
@@ -80,6 +90,11 @@ async function call(d) {
     if (!r.ok) { await refresh(); say(a.error); return null }
     await refresh(); return a
   } catch { say('AxonProof is not answering. Check that its Terminal window is still open'); return null }
+}
+async function long(button, word, d) {                        // the button counts while something takes a while
+  button.disabled = true; button.textContent = word
+  const t = setInterval(async () => { const { now } = await (await fetch('/now')).json(); if (now) button.textContent = `${word} ${now}` }, 300)
+  const a = await call(d); clearInterval(t); button.disabled = false; show(); return a
 }
 async function refresh() {
   clearTimeout(timer)
@@ -92,21 +107,21 @@ function show() {
   $('arc').setAttribute('stroke-dasharray', `${s.busy ? 100 * s.share : n ? 100 * done / n : 0} 100`)
   $('count').textContent = !s.folder ? 'Choose the folder with your images' : s.busy ? `${done} of ${n} measured` : many(n, 'image')
   $('choose').className = s.folder ? '' : 'main'
-  $('detail').textContent = !s.folder ? 'It can have a folder for each strain or batch inside' : s.busy ? s.left || 'Starting. The first images take a minute or two' : use ? `${s.approved} of ${many(use, 'nerve')} approved` + (s.who ? ` by ${s.who}` : '') : ''
+  $('detail').textContent = !s.folder ? 'It can have a folder for each strain or batch inside' : s.busy ? [s.step, s.left].filter(Boolean).join(', ') : use ? `${s.approved} of ${many(use, 'nerve')} approved` + (s.who ? ` by ${s.who}` : '') : ''
   say(s.problem)
   $('recent').hidden = s.recent.length < 2 || s.busy
   $('recent').replaceChildren(new Option('Recent folders', ''), ...s.recent.filter(f => f !== s.folder).map(f => new Option(f.split(/[\\/]/).slice(-2).join('/'), f)))
   $('choose').disabled = $('folder').disabled = s.busy
   $('pixel').hidden = !s.pixel || s.busy
-  $('measure').hidden = !left; $('measure').disabled = s.busy; $('measure').textContent = s.busy ? 'Measuring' : `Measure ${many(left, 'image')}`
+  $('measure').hidden = !n; $('measure').disabled = s.busy || !left; $('measure').textContent = s.busy ? `Measuring ${Math.floor(100 * s.share)}%` : left ? `Measure ${many(left, 'image')}` : 'Done'
   $('review').hidden = !use; $('review').disabled = s.busy; $('review').textContent = s.approved === use ? 'Open review' : s.approved ? 'Continue review' : 'Start review'
-  $('report').hidden = !s.approved; $('report').disabled = s.busy; $('show').hidden = !done
-  $('measure').className = left ? 'main' : ''; $('review').className = !left && s.approved < use ? 'main' : ''; $('report').className = !left && use && s.approved === use ? 'main' : ''
-  document.querySelector('table').hidden = !n
+  $('results').hidden = !done; $('results').disabled = s.busy
+  $('measure').className = left ? 'main' : ''; $('review').className = !left && s.approved < use ? 'main' : ''; $('results').className = !left && use && s.approved === use ? 'main' : ''
+  document.querySelector('#list table').hidden = !n
   const now = s.folder + all.map(i => i.name).join('\n')                // typing in a field survives an update, the fields are built once per folder
-  if (now !== drawn) { drawn = now; body.replaceChildren(...all.map(line)) }
+  if (now !== drawn) { results(false); drawn = now; body.replaceChildren(...all.map(line)) }
   all.forEach((i, k) => {
-    const [tick, , note, ...about] = body.children[k].children
+    const [tick, , , note, ...about] = body.children[k].children
     tick.firstChild.checked = i.review; tick.firstChild.disabled = !i.measured || s.busy
     note.textContent = i.note; note.className = 'note' + (i.ok || !i.measured && !/size|picture|rror/.test(i.note) ? '' : ' bad')
     about.forEach((c, j) => { if (document.activeElement !== c.firstChild) c.firstChild.value = i[['mouse', 'genotype', 'age'][j]] })
@@ -114,11 +129,12 @@ function show() {
 }
 function line(i) {
   const tr = document.createElement('tr'), cell = (kind, label, name, change) => {
-    const td = document.createElement('td'), e = document.createElement('input'); e.type = kind; e.setAttribute('aria-label', `${label}, ${name}`); e.onchange = () => change(e); td.append(e); return td }
+    const td = document.createElement('td'), e = document.createElement('input'); e.type = kind; if (kind === 'text') e.placeholder = 'Optional'; e.setAttribute('aria-label', `${label}, ${name}`); e.onchange = () => change(e); td.append(e); return td }
   const name = document.createElement('td'); name.className = 'name'; name.title = i.name
   const a = document.createElement('a'); a.textContent = i.name; a.href = '/picture?' + encodeURIComponent(i.name); a.target = '_blank'; name.append(a)
   a.onclick = () => looked ||= confirm('This shows the image together with its name. The review hides the names so that you judge every strain the same way. Open it anyway?')
-  tr.append(cell('checkbox', 'Review', i.name, e => call({ action: 'use', name: i.name, value: e.checked })), name, document.createElement('td'),
+  const no = document.createElement('td'); no.className = 'n'; no.textContent = s.images.indexOf(i) + 1
+  tr.append(cell('checkbox', 'Review', i.name, e => call({ action: 'use', name: i.name, value: e.checked })), no, name, document.createElement('td'),
     ...['mouse', 'genotype', 'age'].map(f => cell('text', f, i.name, e => call({ action: 'about', name: i.name, field: f, value: e.value }))))
   return tr
 }
@@ -128,13 +144,21 @@ $('choose').onclick = () => call({ action: 'choose' })
 $('measure').onclick = () => call({ action: 'measure', pixel: $('pixel').hidden ? '' : $('pixel').querySelector('input').value })
 $('review').onclick = async () => {
   const who = prompt('Your name (optional). It keeps your decisions apart from those of other people.', s.who === 'No name' ? '' : s.who); if (who === null) return
-  $('review').textContent = 'Opening'; const a = await call({ action: 'review', who }); if (a) location = a.url }
-$('report').onclick = async () => {
-  if (s.approved < s.images.filter(i => i.review).length && !confirm('The report shows which nerve is which. Make it now, before every nerve is approved?')) return
-  const a = await call({ action: 'report' }); if (a) $('detail').textContent = a.said
+  const a = await long($('review'), 'Opening', { action: 'review', who }); if (a) location = a.url }
+const COLUMNS = { mouse: 'Mouse', genotype: 'Genotype', age: 'Age', images: 'Images', axons_per_image: 'Axons per image', axons_per_mm2: 'Axons per mm²', axon_diameter_um: 'Axon diameter µm', g_ratio: 'g-ratio', values: 'Values' }
+const row = (kind, cells) => { const tr = document.createElement('tr'); tr.append(...cells.map(c => { const e = document.createElement(kind); e.textContent = c; return e })); return tr }
+function results(on) { $('table').hidden = !on; $('list').hidden = on }
+$('results').onclick = async () => {
+  if (s.approved < s.images.filter(i => i.review).length && !confirm('The results show which nerve is which. If you still want to review blind, look at them later. Open them now?')) return
+  const a = await long($('results'), 'Preparing', { action: 'results' }); $('results').textContent = 'View results'; if (!a) return
+  const own = a.per.filter(p => p.note).length
+  $('said').textContent = !a.per.length ? 'No image is ticked for review' : [own > 1 ? `${own} images have no mouse number, each is counted as its own mouse` : own && '1 image has no mouse number and is counted as its own mouse', a.fast.length && `${many(a.fast.length, 'review')} too fast to use, the computer's values are shown`].filter(Boolean).join('. ')
+  document.querySelector('#table thead').replaceChildren(row('th', Object.values(COLUMNS)))
+  document.querySelector('#table tbody').replaceChildren(...a.per.map(p => row('td', Object.keys(COLUMNS).map(k => k.startsWith('axons') && p[k] !== '' ? Math.round(p[k]).toLocaleString('en') : p[k])))); results(true)
 }
+$('close').onclick = () => results(false)
 $('show').onclick = () => call({ action: 'show' })
-onpageshow = refresh
+onpageshow = async () => { await refresh(); if (location.hash === '#results') { history.replaceState(null, '', '/'); $('results').click() } }  // from the end of a review
 onfocus = async () => {                                         // a batch added meanwhile
   if (s.folder && !s.busy && (await (await fetch('/state')).json()).images.length !== s.images.length) refresh() }
 </script>

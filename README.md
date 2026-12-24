@@ -28,7 +28,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/Hac
 **Linux** uses the Mac line. Macs with an Intel chip do not work, because one of the packages no longer supports them.
 
 To check the installation, open a new window and type `axonproof example`. It measures a drawn nerve with known answers and must end with
-`example ok`. The first run downloads two AI models, about 340 MB each.
+`example ok`.
 
 To update, paste the same line again. To remove AxonProof, delete the folder `axonproof` in your home folder.
 
@@ -40,23 +40,35 @@ Double-click **AxonProof** on your Desktop, or type `axonproof` in Terminal or P
 
 1. **Choose folder.** One main folder per study, with the raw microscope files in it. Make a folder for every strain and batch inside it if you
    like. AxonProof finds the images in all of them and remembers the main folder.
-2. **Measure.** You can leave it running with 50 images, and the screen shows how far it is. Click an image to look at it. Blurry, overexposed and repeated images are found and left out of the review.
+2. **Measure.** The button shows the percentage and each image shows its own progress. The first image is finished on its own, so you soon
+   have one to look at. Blurry, overexposed and repeated images are found and left out of the review.
 3. **Start review.** Look at every fibre and fix the lines that miss the edge. Plan 10 to 20 minutes per nerve. You can stop and carry on
    later.
-4. **Make report.** The numbers before and after your check, per nerve, and per mouse if you filled in the mouse, genotype and age.
+4. **View results.** One row per mouse, on the screen and as files. After a review the values are corrected with what you found.
+
+![The results with one row per mouse](docs/results.png)
+
+(Made-up numbers.)
+
+Mouse, genotype and age are optional. If your folders are called `WT` and `Mouse 1`, the first two are filled in for you.
 
 ```
-Main folder/              you choose this one, once
+Main folder/                    you choose this one, once
 ├── WT/
-│   ├── Batch 1/
-│   └── Batch 2/
+│   ├── Mouse 1/
+│   └── Mouse 2/
 ├── C3 het/
-└── AxonProof/            made by AxonProof
-    ├── summary.csv       one row per image
-    ├── pictures/         every image with its lines
-    ├── masks/            myelin grey, axon white
-    ├── tables/           one row per axon
-    └── review/           decisions and report
+│   └── Mouse 3/
+└── AxonProof/                  made by AxonProof
+    ├── Combined/
+    │   ├── per_mouse.csv       use this one for statistics
+    │   ├── per_group.csv       mean and standard deviation per genotype
+    │   ├── all_samples.csv     one row per image
+    │   └── For graphs/
+    │       └── all_axons.csv   every axon of every image
+    ├── Samples/                one folder per image, with its picture, masks, table and Fiji outlines
+    ├── Review/                 your decisions
+    └── Working files/          you never need to open this
 ```
 
 Keep all strains in one main folder. The review mixes them and hides the names, and that only works when they are together.
@@ -74,7 +86,7 @@ axonproof report FOLDER
 
 ## Images that work
 
-- 60x brightfield, about 0.22 um per pixel, one 2D picture per file, `.tif`, `.ome.tif` or `.png`
+- 60x brightfield, about 0.22 um per pixel, a field or a whole stitched nerve, one 2D picture per file, `.tif`, `.ome.tif` or `.png`
 - the raw file from the microscope, without a scale bar or labels
 - in focus. In our test, slightly softer focus changed the g-ratio of the same fibres by 0.026
 - the inside of the axons bright, but not pure white

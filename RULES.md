@@ -21,7 +21,7 @@ Agree on these before anyone opens the images, and do not change them during a s
 - Skip only a fibre that cannot be measured, and choose the reason.
 
 ## For a study
-- Reviewers do not know the genotype. Do not open `review/key_do_not_open.json`, the pictures or the summary until you finish.
+- Reviewers do not know the genotype. Do not open `Review/key_do_not_open.json`, the pictures or the summary until you finish.
 - A second person repeats 10 to 20% of the nerves. Report how well the two agree.
 - Report the automatic and the reviewed numbers, and `script_error`, `lines_fixed`, `left_out`, `removed` and `added` per genotype.
   If they differ between genotypes, the review itself could create a difference.

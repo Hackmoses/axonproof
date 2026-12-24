@@ -39,6 +39,7 @@ main { position: relative; background: var(--deep); overflow: hidden; }
 canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
 #finished { position: absolute; inset: 0; display: grid; place-content: center; gap: 8px; text-align: center; background: var(--deep); color: var(--second); }
 #finished h1 { font-size: 20px; line-height: 28px; font-weight: 500; color: var(--text); }
+#then { padding-top: 8px; display: flex; gap: 8px; justify-content: center; }
 #finished code { font: 400 13px/20px ui-monospace, Menlo, Consolas, monospace; color: var(--text); }
 [hidden], [data-on][hidden] { display: none !important; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
@@ -62,7 +63,7 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crossh
 </header>
 <main>
   <canvas id="view" aria-label="Nerve image"></canvas>
-  <div id="finished" hidden><h1></h1><p></p></div>
+  <div id="finished" hidden><h1></h1><p></p><div id="then" hidden><button id="toResults" class="main">View results</button><button id="toStart">Start screen</button></div></div>
 </main>
 <footer>
   <span id="hint"></span>
@@ -162,7 +163,7 @@ async function openFibre(i) {
   const code = all.fibres[i].nerve, picked = await picture(code)
   image = picked; nerve = all.nerves.find(n => n.code === code); fibre = i; strokes = []; inner = null; go('trace'); fit()
 }
-function go(s) { screen = s; far = false; document.body.dataset.screen = s; hidden = false; $('hide').setAttribute('aria-pressed', false); $('finished').hidden = s !== 'end'; say(''); show() }
+function go(s) { screen = s; far = false; document.body.dataset.screen = s; hidden = false; $('hide').setAttribute('aria-pressed', false); $('finished').hidden = s !== 'end'; $('then').hidden = true; $('go').hidden = false; say(''); show() }
 
 // ---- labels
 const WORDS = { lines: ['Lines', 'Tap a fibre whose lines miss the edge, then approve the page'], split: ['Please confirm', 'Split myelin, or one fibre with a narrow middle. Does the yellow line go around all of it? Tap one to change it'], doubt: ['Doubtful axons', 'Yellow is counted, red is not. Tap one to look closer, or point at it and press C to switch'], square: ['Missed axons', 'Tap an axon without lines to add it. Tap a line to fix or remove it'] }
@@ -427,7 +428,7 @@ async function approve() {
     if (!nerve.approved) { if (!await save('approve_nerve', '')) return; nerve.approved = true }
     const next = all.nerves.find(n => !n.approved)
     if (next) return openNerve(next.code)
-    show(); $('finished').querySelector('h1').textContent = 'Every nerve is approved'; $('finished').querySelector('p').innerHTML = all.home ? 'Go to the start screen to make the report' : 'Press Ctrl+C in Terminal, then type <code>axonproof report FOLDER</code>'; return
+    show(); $('finished').querySelector('h1').textContent = 'Every nerve is approved'; $('finished').querySelector('p').innerHTML = all.home ? 'Thank you. Your decisions are saved' : 'Press Ctrl+C in Terminal, then type <code>axonproof report FOLDER</code>'; $('then').hidden = !all.home; $('go').hidden = true; return
   }
   if (whole) return leaveWhole()
   if (!data.done.has(page)) { if (!await save('approve_page', page)) return; data.done.add(page); nerve.done.push(page) }
@@ -535,7 +536,7 @@ onkeyup = e => { if (e.key.toLowerCase() === 'h') hide(false) }
 new ResizeObserver(draw).observe(canvas);
 (async () => {
   try {
-    all = await load('/overview'); $('home').hidden = !all.home; $('home').onclick = () => { location = all.home }; for (const n of all.nerves) $('nerve').add(new Option(n.code, n.code))
+    all = await load('/overview'); $('home').hidden = !all.home; $('home').onclick = $('toStart').onclick = () => { location = all.home }; $('toResults').onclick = () => { location = all.home + '/#results' }; for (const n of all.nerves) $('nerve').add(new Option(n.code, n.code))
     await begin(all.fibres.some(f => !f.done) ? 'trace' : 'check')
   } catch (e) { say(e.message) }
 })()
